@@ -68,6 +68,32 @@ export interface CustomAnimeItem {
   synopsis: string;
 }
 
+export interface AppUpdateNotice {
+  releaseId: string;
+  version: string;
+  title: string;
+  changelog: string;
+  forceReload: boolean;
+  publishedAt: number;
+}
+
+export interface AppModuleOverride {
+  version?: string;
+  badge?: string;
+  description?: string;
+}
+
+export interface CustomModuleApp {
+  id: string;
+  name: string;
+  category: 'tools' | 'games' | 'content';
+  version: string;
+  description: string;
+  iconColor: string;
+  url: string;
+  enabled: boolean;
+}
+
 export interface SiteConfig {
   version: number;
   updatedAt: number;
@@ -81,6 +107,9 @@ export interface SiteConfig {
   defaultWallpaper: WallpaperId;
   disabledApps: AppId[];
   appLabelOverrides: Partial<Record<AppId, string>>;
+  appModuleOverrides?: Partial<Record<AppId, AppModuleOverride>>;
+  customApps?: CustomModuleApp[];
+  appUpdateNotice?: AppUpdateNotice | null;
   customCss: string;
   featuredSpyBadge: string;
   customMusic: CustomMusicItem[];

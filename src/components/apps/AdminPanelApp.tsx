@@ -19,9 +19,19 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { AppId, CustomAnimeItem, CustomMusicItem, SiteConfig, ThemeMode, WallpaperId } from '../../types/os';
+import type {
+  AppId,
+  CustomAnimeItem,
+  CustomModuleApp,
+  CustomMusicItem,
+  SiteConfig,
+  ThemeMode,
+  WallpaperId,
+} from '../../types/os';
 import { apiUrl } from '../../utils/api';
+import { CORE_APP_REGISTRY } from '../../data/appRegistry';
 import { OS_APPS } from '../os/AppIcon';
+import { AdminAnimeSpEditor } from './AdminAnimeSpEditor';
 
 interface AdminPanelAppProps {
   siteConfig: SiteConfig;
@@ -93,6 +103,19 @@ export function AdminPanelApp({ siteConfig, onConfigUpdated }: AdminPanelAppProp
   const [newAnimeStudio, setNewAnimeStudio] = useState('');
   const [newAnimeGenre, setNewAnimeGenre] = useState('ماجراجویی · فانتزی');
   const [newAnimeSynopsis, setNewAnimeSynopsis] = useState('');
+
+  // Live update notification & modular app template drafts
+  const [updVersion, setUpdVersion] = useState('3.1.0');
+  const [updTitle, setUpdTitle] = useState('به‌روزرسانی جدید آماده است');
+  const [updChangelog, setUpdChangelog] = useState('');
+  const [updForceReload, setUpdForceReload] = useState(false);
+
+  const [modName, setModName] = useState('');
+  const [modUrl, setModUrl] = useState('');
+  const [modCategory, setModCategory] = useState<'tools' | 'games' | 'content'>('tools');
+  const [modVersion, setModVersion] = useState('1.0.0');
+  const [modDesc, setModDesc] = useState('');
+  const [modColor, setModColor] = useState('#0ea5e9');
 
   const flash = (text: string, type: 'ok' | 'err' = 'ok') => {
     setToast({ text, type });
@@ -656,57 +679,285 @@ export function AdminPanelApp({ siteConfig, onConfigUpdated }: AdminPanelAppProp
           </div>
         )}
 
-        {/* APPS & GAMES MANAGER */}
+        {/* APPS & GAMES MANAGER (Modular Registry + Live Update Publisher) */}
         {tab === 'apps' && (
-          <div className="rounded-2xl bg-slate-900 border border-white/10 p-4 sm:p-5 space-y-3">
-            <p className="text-xs text-slate-400">
-              هر برنامه یا بازی را می‌توانید به‌صورت زنده فعال/غیرفعال کرده یا نام نمایشی آن را تغییر دهید.
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {OS_APPS.map((app) => {
-                const locked = app.id === 'settings';
-                const disabled = draft.disabledApps.includes(app.id);
-                return (
-                  <div
-                    key={app.id}
-                    className={`rounded-xl border p-3 flex items-center justify-between gap-2.5 ${
-                      disabled ? 'bg-slate-950/60 border-white/5 opacity-60' : 'bg-slate-950 border-white/10'
-                    }`}
+          <div className="space-y-4">
+            {/* Live Update Notification Publisher */}
+            <div className="rounded-2xl bg-gradient-to-l from-sky-500/15 via-indigo-500/10 to-slate-900 border border-sky-400/30 p-4 sm:p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-sm text-sky-200">ارسال اعلان به‌روزرسانی زنده به همه کاربران</div>
+                  <p className="text-[11px] text-slate-300 mt-0.5">
+                    به‌محض انتشار، پیام آپدیت همراه با تغییرات نسخه برای تمام کاربران آنلاین نمایش داده می‌شود.
+                  </p>
+                </div>
+                {draft.appUpdateNotice && (
+                  <button
+                    onClick={() => {
+                      const next = { ...draft, appUpdateNotice: null };
+                      setDraft(next);
+                      saveConfig(next);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] text-slate-200"
                   >
-                    <input
-                      value={draft.appLabelOverrides[app.id] ?? app.name}
-                      onChange={(e) =>
-                        setDraft({
-                          ...draft,
-                          appLabelOverrides: { ...draft.appLabelOverrides, [app.id]: e.target.value },
-                        })
-                      }
-                      aria-label={`نام برنامه ${app.name}`}
-                      className="flex-1 bg-transparent text-sm font-medium focus:outline-none border-b border-transparent focus:border-sky-400/60 pb-0.5"
-                    />
-                    <button
-                      disabled={locked}
-                      onClick={() => handleToggleApp(app.id)}
-                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold ${
-                        locked
-                          ? 'bg-slate-800 text-slate-400 cursor-not-allowed'
-                          : disabled
-                            ? 'bg-rose-500/20 text-rose-300'
-                            : 'bg-emerald-500/20 text-emerald-300'
+                    حذف اعلان فعلی
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  value={updVersion}
+                  onChange={(e) => setUpdVersion(e.target.value)}
+                  placeholder="نسخه (مثلاً 3.1.0)"
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-white/15 text-xs font-mono-num"
+                  dir="ltr"
+                />
+                <input
+                  value={updTitle}
+                  onChange={(e) => setUpdTitle(e.target.value)}
+                  placeholder="عنوان پیام آپدیت"
+                  className="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-950 border border-white/15 text-xs"
+                />
+              </div>
+              <textarea
+                rows={2}
+                value={updChangelog}
+                onChange={(e) => setUpdChangelog(e.target.value)}
+                placeholder="توضیحات کوتاه تغییرات نسخه جدید..."
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-white/15 text-xs"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={updForceReload}
+                    onChange={(e) => setUpdForceReload(e.target.checked)}
+                    className="accent-sky-400"
+                  />
+                  <span>درخواست بارگذاری مجدد پس از تأیید کاربر</span>
+                </label>
+                <button
+                  onClick={() => {
+                    if (!updVersion.trim() || !updTitle.trim()) {
+                      flash('نسخه و عنوان آپدیت را وارد کنید.', 'err');
+                      return;
+                    }
+                    const next: SiteConfig = {
+                      ...draft,
+                      appUpdateNotice: {
+                        releaseId: `rel-${Date.now()}`,
+                        version: updVersion.trim(),
+                        title: updTitle.trim(),
+                        changelog: updChangelog.trim() || 'بهبود سرعت، ظاهر و امکانات جدید اعمال شد.',
+                        forceReload: updForceReload,
+                        publishedAt: Date.now(),
+                      },
+                    };
+                    setDraft(next);
+                    saveConfig(next);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>انتشار آپدیت زنده</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Add New Modular App Template */}
+            <div className="rounded-2xl bg-slate-900 border border-white/10 p-4 sm:p-5 space-y-3">
+              <div className="font-bold text-sm">افزودن برنامه ماژولار جدید (قالب استاندارد)</div>
+              <p className="text-[11px] text-slate-400">
+                برنامه‌های جدید با قالب امن HTTPS اضافه می‌شوند و بلافاصله در لیست برنامه‌های کاربران قرار می‌گیرند.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <input
+                  value={modName}
+                  onChange={(e) => setModName(e.target.value)}
+                  placeholder="نام برنامه..."
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-white/15 text-xs"
+                />
+                <input
+                  value={modUrl}
+                  onChange={(e) => setModUrl(e.target.value)}
+                  placeholder="https://example.com/module"
+                  className="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-950 border border-white/15 text-xs font-mono-num"
+                  dir="ltr"
+                />
+                <select
+                  value={modCategory}
+                  onChange={(e) => setModCategory(e.target.value as 'tools' | 'games' | 'content')}
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-white/15 text-xs"
+                >
+                  <option value="tools">دسته: ابزار</option>
+                  <option value="games">دسته: بازی</option>
+                  <option value="content">دسته: محتوا</option>
+                </select>
+                <input
+                  value={modVersion}
+                  onChange={(e) => setModVersion(e.target.value)}
+                  placeholder="نسخه (1.0.0)"
+                  className="px-3 py-2 rounded-xl bg-slate-950 border border-white/15 text-xs font-mono-num"
+                  dir="ltr"
+                />
+                <input
+                  value={modColor}
+                  onChange={(e) => setModColor(e.target.value)}
+                  type="color"
+                  aria-label="رنگ آیکون"
+                  className="h-9 w-full rounded-xl bg-slate-950 border border-white/15 p-1 cursor-pointer"
+                />
+              </div>
+              <input
+                value={modDesc}
+                onChange={(e) => setModDesc(e.target.value)}
+                placeholder="توضیح کوتاه ماژول..."
+                className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-white/15 text-xs"
+              />
+              <button
+                onClick={() => {
+                  if (!modName.trim() || !modUrl.trim().startsWith('https://')) {
+                    flash('نام و نشانی امن HTTPS را وارد کنید.', 'err');
+                    return;
+                  }
+                  const item: CustomModuleApp = {
+                    id: `mod-${Date.now().toString(36)}`,
+                    name: modName.trim(),
+                    category: modCategory,
+                    version: modVersion.trim() || '1.0.0',
+                    description: modDesc.trim() || 'ماژول افزوده‌شده از پنل مدیریت',
+                    iconColor: modColor,
+                    url: modUrl.trim(),
+                    enabled: true,
+                  };
+                  const next = { ...draft, customApps: [...(draft.customApps || []), item] };
+                  setDraft(next);
+                  saveConfig(next);
+                  setModName('');
+                  setModUrl('');
+                  setModDesc('');
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold inline-flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>ثبت ماژول جدید</span>
+              </button>
+
+              {(draft.customApps || []).length > 0 && (
+                <div className="space-y-1.5 pt-2 border-t border-white/10">
+                  {(draft.customApps || []).map((c) => (
+                    <div key={c.id} className="flex items-center justify-between gap-2 text-xs bg-slate-950 rounded-xl px-3 py-2 border border-white/10">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-3 h-3 rounded-full shrink-0" style={{ background: c.iconColor }} />
+                        <span className="font-bold truncate">{c.name}</span>
+                        <span className="text-[10px] text-slate-400 font-mono-num">v{c.version}</span>
+                      </div>
+                      <button
+                        onClick={() => {
+                          const next = { ...draft, customApps: (draft.customApps || []).filter((x) => x.id !== c.id) };
+                          setDraft(next);
+                          saveConfig(next);
+                        }}
+                        className="text-rose-400 hover:text-rose-300"
+                        aria-label={`حذف ${c.name}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Core Modular Apps Registry */}
+            <div className="rounded-2xl bg-slate-900 border border-white/10 p-4 sm:p-5 space-y-3">
+              <p className="text-xs text-slate-400">
+                هر برنامه یا بازی با شناسه، نسخه و قالب مشخص ثبت شده است؛ می‌توانید به‌صورت زنده فعال/غیرفعال، تغییر نام یا نسخه‌گذاری کنید.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {OS_APPS.map((app) => {
+                  const manifest = CORE_APP_REGISTRY.find((m) => m.id === app.id);
+                  const ov = draft.appModuleOverrides?.[app.id];
+                  const locked = app.id === 'settings';
+                  const disabled = draft.disabledApps.includes(app.id);
+                  return (
+                    <div
+                      key={app.id}
+                      className={`rounded-xl border p-3 space-y-2 ${
+                        disabled ? 'bg-slate-950/60 border-white/5 opacity-60' : 'bg-slate-950 border-white/10'
                       }`}
                     >
-                      {locked ? 'قفل' : disabled ? 'غیرفعال' : 'فعال'}
-                    </button>
-                  </div>
-                );
-              })}
+                      <div className="flex items-center justify-between gap-2.5">
+                        <input
+                          value={draft.appLabelOverrides[app.id] ?? app.name}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              appLabelOverrides: { ...draft.appLabelOverrides, [app.id]: e.target.value },
+                            })
+                          }
+                          aria-label={`نام برنامه ${app.name}`}
+                          className="flex-1 bg-transparent text-sm font-bold focus:outline-none border-b border-transparent focus:border-sky-400/60 pb-0.5 min-w-0"
+                        />
+                        <button
+                          disabled={locked}
+                          onClick={() => handleToggleApp(app.id)}
+                          className={`px-3 py-1 rounded-lg text-[11px] font-bold shrink-0 ${
+                            locked
+                              ? 'bg-slate-800 text-slate-400 cursor-not-allowed'
+                              : disabled
+                                ? 'bg-rose-500/20 text-rose-300'
+                                : 'bg-emerald-500/20 text-emerald-300'
+                          }`}
+                        >
+                          {locked ? 'قفل' : disabled ? 'غیرفعال' : 'فعال'}
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2 text-[10px] text-slate-400">
+                        <span className="font-mono-num">id: {app.id}</span>
+                        <input
+                          value={ov?.version ?? manifest?.version ?? '1.0.0'}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              appModuleOverrides: {
+                                ...(draft.appModuleOverrides || {}),
+                                [app.id]: { ...(ov || {}), version: e.target.value },
+                              },
+                            })
+                          }
+                          aria-label={`نسخه ${app.name}`}
+                          className="w-16 px-1.5 py-0.5 rounded bg-slate-900 border border-white/10 font-mono-num text-sky-300"
+                          dir="ltr"
+                        />
+                        <input
+                          value={ov?.badge ?? manifest?.defaultBadge ?? ''}
+                          onChange={(e) =>
+                            setDraft({
+                              ...draft,
+                              appModuleOverrides: {
+                                ...(draft.appModuleOverrides || {}),
+                                [app.id]: { ...(ov || {}), badge: e.target.value },
+                              },
+                            })
+                          }
+                          placeholder="برچسب..."
+                          className="flex-1 px-1.5 py-0.5 rounded bg-slate-900 border border-white/10 text-amber-200 min-w-0"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}
 
-        {/* CONTENT (MUSIC & ANIME) */}
+        {/* CONTENT (MUSIC, SP.JSON ANIME LIBRARY & CUSTOM ITEMS) */}
         {tab === 'content' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="space-y-4">
+            {token && <AdminAnimeSpEditor token={token} flash={flash} />}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="rounded-2xl bg-slate-900 border border-white/10 p-4 space-y-3">
               <div className="flex items-center gap-2 font-bold text-sm">
                 <Music className="w-4 h-4 text-rose-400" />
@@ -822,6 +1073,7 @@ export function AdminPanelApp({ siteConfig, onConfigUpdated }: AdminPanelAppProp
                   ))}
                 </div>
               )}
+            </div>
             </div>
           </div>
         )}

@@ -31,15 +31,30 @@ import {
 } from 'lucide-react';
 import { GENERATED_ASSETS } from './data/assets';
 import { MUSIC_TRACKS, type AnimeSeries } from './data/content';
-import type { AppId, SiteConfig, ThemeMode, WallpaperId } from './types/os';
+import type { AppId, CustomModuleApp, SiteConfig, ThemeMode, WallpaperId } from './types/os';
+import { PLATFORM_META, type UserProfile } from './types/profile';
 import { initEitaaSDK, syncEitaaBackButton, triggerHaptic, type EitaaUser } from './utils/eitaa';
 import { apiUrl, webSocketUrl } from './utils/api';
+import { getActiveCustomApps } from './data/appRegistry';
+import {
+  getEffectiveAvatarUrl,
+  loadUserProfile,
+  saveUserProfile,
+  toPublicPlayerProfile,
+} from './utils/profileStore';
+import { getPasscodeInfo } from './utils/passcodeStore';
 import { musicEngine, type MusicTrack } from './utils/musicEngine';
 import { playWin, setSfxMuted } from './utils/soundFx';
 import { AppIconButton, OS_APPS } from './components/os/AppIcon';
 import { IosAppGlyph } from './components/os/IosGlyphs';
 import { ControlCenter } from './components/os/ControlCenter';
 import { DynamicIsland } from './components/os/DynamicIsland';
+import { LockScreen } from './components/os/LockScreen';
+import { PlatformAvatar } from './components/os/PlatformAvatar';
+import { ProfileOnboarding } from './components/os/ProfileOnboarding';
+import { UpdateBanner } from './components/os/UpdateBanner';
+import { CustomModuleFrame } from './components/apps/CustomModuleFrame';
+import type { SettingsSection } from './components/apps/SettingsApp';
 
 const APP_LOADERS = {
   weather: () => import('./components/apps/WeatherApp'),
@@ -237,17 +252,46 @@ export default function App() {
   });
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
-  const [playerName, setPlayerName] = useState<string>(() => {
+  // Unified multi-platform user profile (Eitaa / Telegram / Bale)
+  const [profile, setProfile] = useState<UserProfile>(() => loadUserProfile());
+  const [settingsInitialSection, setSettingsInitialSection] = useState<SettingsSection>('profile');
+  const [customOpenApp, setCustomOpenApp] = useState<CustomModuleApp | null>(null);
+
+  // Passcode & iOS Lock Screen
+  const [passcodeState, setPasscodeState] = useState(() => getPasscodeInfo());
+  const [isLocked, setIsLocked] = useState(() => getPasscodeInfo().enabled);
+
+  // Live update notification dismissal
+  const [dismissedReleaseId, setDismissedReleaseId] = useState<string>(() => {
     try {
-      return localStorage.getItem('eitaaos_player_name') || 'مهمان ایتا';
+      return localStorage.getItem('eitaaos_dismissed_release') || '';
     } catch {
-      return 'مهمان ایتا';
+      return '';
     }
   });
 
-  // Live clock & tab visibility (pauses GPU aurora layers off-tab)
+  const handleUpdateProfile = useCallback((next: UserProfile) => {
+    const saved = saveUserProfile(next);
+    setProfile(saved);
+  }, []);
+
+  const playerName = profile.displayName;
+  const setPlayerName = useCallback(
+    (name: string) => {
+      setProfile((prev) => saveUserProfile({ ...prev, displayName: name }));
+    },
+    []
+  );
+
+  const publicPlayerProfile = useMemo(() => toPublicPlayerProfile(profile), [profile]);
+  const effectiveAvatarUrl = useMemo(() => getEffectiveAvatarUrl(profile), [profile]);
+
+  const refreshPasscodeState = useCallback(() => {
+    setPasscodeState(getPasscodeInfo());
+  }, []);
+
+  // Live clock state
   const [now, setNow] = useState(() => new Date());
-  const [tabHidden, setTabHidden] = useState(false);
 
   // Widget summaries
   const [weatherSnap, setWeatherSnap] = useState<{
@@ -438,7 +482,6 @@ export default function App() {
       );
     };
     const onVisibility = () => {
-      setTabHidden(document.hidden);
       if (!document.hidden) updateClock();
     };
     const id = window.setInterval(() => {
@@ -631,12 +674,11 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, []);
 
-  // Pure GPU compositor iOS-style morph zoom:
-  // 1) Paint lightweight icon-sized shell on frame 0 (zero heavy app body hydration blocking the GPU)
-  // 2) Start WAAPI transform+opacity animation on the next rAF so 0ms is wasted before frame 0 paints
-  // 3) Mount & calmly fade in the actual app body immediately as the zoom completes
+  // Zero-snap pure GPU WAAPI morph zoom:
+  // Start synchronously in useLayoutEffect (before first paint), lock final styles BEFORE canceling fill:'forwards',
+  // and cross-fade app content cleanly before settle completes so there is zero jump or stall!
   useLayoutEffect(() => {
-    if (!activeApp) return;
+    if (!activeApp && !customOpenApp) return;
     const el = windowElRef.current;
     const backdrop = backdropElRef.current;
     if (!el) return;
@@ -655,9 +697,9 @@ export default function App() {
     backdropAnimRef.current = null;
 
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      el.style.transform = '';
-      el.style.opacity = '';
-      if (backdrop) backdrop.style.opacity = '';
+      el.style.transform = 'translate3d(0, 0, 0) scale(1)';
+      el.style.opacity = '1';
+      if (backdrop) backdrop.style.opacity = '1';
       setWindowContentReady(true);
       return;
     }
@@ -665,68 +707,56 @@ export default function App() {
     const origin = windowOriginRef.current;
     const startTransform = `translate3d(${origin.dx}, ${origin.dy}, 0) scale(${origin.s})`;
     el.style.transform = startTransform;
-    el.style.opacity = '0.82';
+    el.style.opacity = '0.25';
     if (backdrop) backdrop.style.opacity = '0';
 
-    let finished = false;
-    const revealContent = () => {
-      if (finished || closingRef.current) return;
-      finished = true;
-      if (contentReadyTimerRef.current !== null) {
-        window.clearTimeout(contentReadyTimerRef.current);
-        contentReadyTimerRef.current = null;
+    const winAnim = el.animate(
+      [
+        { transform: startTransform, opacity: 0.25 },
+        { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1, offset: 1 },
+      ],
+      {
+        duration: 420,
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        fill: 'forwards',
       }
-      el.style.transform = '';
-      el.style.opacity = '';
-      if (backdrop) backdrop.style.opacity = '';
-      setWindowContentReady(true);
+    );
+    windowAnimRef.current = winAnim;
+
+    winAnim.onfinish = () => {
+      // Lock final computed values BEFORE canceling fill:'forwards' to prevent any 1-frame snap!
+      el.style.transform = 'translate3d(0, 0, 0) scale(1)';
+      el.style.opacity = '1';
+      if (windowAnimRef.current === winAnim) {
+        windowAnimRef.current = null;
+        winAnim.cancel();
+      }
     };
 
-    openStartRafRef.current = requestAnimationFrame(() => {
-      openStartRafRef.current = null;
-      if (closingRef.current || windowElRef.current !== el) return;
-
-      const winAnim = el.animate(
-        [
-          { transform: startTransform, opacity: 0.82 },
-          { transform: 'translate3d(0, 0, 0) scale(1)', opacity: 1 },
-        ],
-        {
-          duration: 360,
-          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-          fill: 'forwards',
+    if (backdrop) {
+      const bgAnim = backdrop.animate([{ opacity: 0 }, { opacity: 1 }], {
+        duration: 340,
+        easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        fill: 'forwards',
+      });
+      backdropAnimRef.current = bgAnim;
+      bgAnim.onfinish = () => {
+        backdrop.style.opacity = '1';
+        if (backdropAnimRef.current === bgAnim) {
+          backdropAnimRef.current = null;
+          bgAnim.cancel();
         }
-      );
-      windowAnimRef.current = winAnim;
-      winAnim.onfinish = () => {
-        if (windowAnimRef.current === winAnim) {
-          windowAnimRef.current = null;
-          winAnim.cancel();
-        }
-        revealContent();
       };
+    }
 
-      if (backdrop) {
-        const bgAnim = backdrop.animate([{ opacity: 0 }, { opacity: 1 }], {
-          duration: 280,
-          easing: 'cubic-bezier(0.25, 0.8, 0.25, 1)',
-          fill: 'forwards',
-        });
-        backdropAnimRef.current = bgAnim;
-        bgAnim.onfinish = () => {
-          if (backdropAnimRef.current === bgAnim) {
-            backdropAnimRef.current = null;
-            bgAnim.cancel();
-          }
-        };
-      }
-
-      contentReadyTimerRef.current = window.setTimeout(revealContent, 390);
-    });
-  }, [activeApp]);
+    // Mount & smoothly fade in app body right before zoom settles
+    contentReadyTimerRef.current = window.setTimeout(() => {
+      if (!closingRef.current) setWindowContentReady(true);
+    }, 240);
+  }, [activeApp, customOpenApp]);
 
   const closeApp = useCallback(() => {
-    if (!activeApp || closingRef.current) return;
+    if ((!activeApp && !customOpenApp) || closingRef.current) return;
     triggerHaptic('light');
     closingRef.current = true;
     setWindowClosing(true);
@@ -757,6 +787,7 @@ export default function App() {
       setWindowClosing(false);
       setWindowContentReady(false);
       setActiveApp(null);
+      setCustomOpenApp(null);
     };
 
     const el = windowElRef.current;
@@ -807,7 +838,7 @@ export default function App() {
     }
 
     closeTimerRef.current = window.setTimeout(finishClose, 340);
-  }, [activeApp]);
+  }, [activeApp, customOpenApp]);
 
   const openApp = useCallback((id: AppId, el?: HTMLElement | null) => {
     preloadAppChunk(id);
@@ -1005,7 +1036,23 @@ export default function App() {
 
   const handleOpenClock = useCallback(() => openApp('clock'), [openApp]);
   const handleOpenSpy = useCallback(() => openApp('spy'), [openApp]);
-  const handleOpenSettings = useCallback(() => openApp('settings'), [openApp]);
+  const handleOpenSettings = useCallback(() => {
+    setSettingsInitialSection('appearance');
+    openApp('settings');
+  }, [openApp]);
+  const handleOpenProfile = useCallback(
+    (el?: HTMLElement | null) => {
+      setSettingsInitialSection('profile');
+      openApp('settings', el);
+    },
+    [openApp]
+  );
+  const handleLockScreen = useCallback(() => {
+    setControlOpen(false);
+    setSearchOpen(false);
+    setIslandExpanded(false);
+    setIsLocked(true);
+  }, []);
   const handleVoiceStatusChange = useCallback((active: boolean, code?: string) => {
     setSpyVoice((prev) => (prev.active === active && prev.code === code ? prev : { active, code }));
   }, []);
@@ -1207,11 +1254,9 @@ export default function App() {
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-slate-950 select-none">
-      {/* Full-Bleed Adaptive Wallpaper + Live Optical Aurora Caustics (paused inside apps/hidden tab) */}
+      {/* Single Static Full-Bleed Wallpaper Layer (no extra drifting backdrop) */}
       <div
-        className={`fixed inset-0 pointer-events-none overflow-hidden ${
-          activeApp || tabHidden ? 'aurora-paused' : ''
-        }`}
+        className="absolute inset-0 pointer-events-none overflow-hidden"
         style={wallpaperStyle}
       >
         {wallpaper === 'glass' && (
@@ -1219,10 +1264,10 @@ export default function App() {
             src={GENERATED_ASSETS.wallpaperGlass}
             alt=""
             aria-hidden="true"
-            decoding="async"
+            decoding="sync"
             fetchPriority="high"
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover scale-[1.03]"
+            className="w-full h-full object-cover object-center"
           />
         )}
         {wallpaper === 'dusk' && (
@@ -1230,17 +1275,11 @@ export default function App() {
             src={GENERATED_ASSETS.wallpaperDusk}
             alt=""
             aria-hidden="true"
-            decoding="async"
+            decoding="sync"
             fetchPriority="high"
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover"
+            className="w-full h-full object-cover object-center"
           />
-        )}
-        {themeMode === 'glass' && (
-          <>
-            <div className="animate-aurora-a absolute -top-24 -right-16 w-[44vw] h-[44vw] max-w-[540px] max-h-[540px] rounded-full bg-cyan-400/22 blur-[90px]" />
-            <div className="animate-aurora-b absolute -bottom-28 -left-16 w-[48vw] h-[48vw] max-w-[580px] max-h-[580px] rounded-full bg-indigo-400/22 blur-[100px]" />
-          </>
         )}
         <div
           className={`absolute inset-0 ${
@@ -1276,11 +1315,37 @@ export default function App() {
         onOpenClock={handleOpenClock}
         spyVoice={spyVoice}
         onOpenSpy={handleOpenSpy}
-        themeMode={themeMode}
-        onCycleTheme={cycleTheme}
         onOpenSearch={handleOpenSearch}
         onOpenControl={handleOpenControl}
+        onOpenSettings={handleOpenSettings}
       />
+
+      {/* Live Admin Update Notification Banner */}
+      {!isLocked &&
+        siteConfig.appUpdateNotice &&
+        siteConfig.appUpdateNotice.releaseId !== dismissedReleaseId && (
+          <UpdateBanner
+            notice={siteConfig.appUpdateNotice}
+            onApply={() => {
+              const rel = siteConfig.appUpdateNotice!;
+              setDismissedReleaseId(rel.releaseId);
+              try {
+                localStorage.setItem('eitaaos_dismissed_release', rel.releaseId);
+              } catch {}
+              showToast(`نسخه ${rel.version} با موفقیت اعمال شد`);
+              if (rel.forceReload) {
+                window.setTimeout(() => window.location.reload(), 450);
+              }
+            }}
+            onDismiss={() => {
+              const rel = siteConfig.appUpdateNotice!;
+              setDismissedReleaseId(rel.releaseId);
+              try {
+                localStorage.setItem('eitaaos_dismissed_release', rel.releaseId);
+              } catch {}
+            }}
+          />
+        )}
 
       {/* Subtle Floating Action Feedback Toast (right below Dynamic Island) */}
       {toastMsg && (
@@ -1317,38 +1382,44 @@ export default function App() {
             </div>
           )}
 
-          {/* Clean Borderless Hero Greeting (Clears Dynamic Island cleanly on mobile; symmetrically flanked on desktop) */}
-          <div className="flex items-end justify-between gap-3 sm:gap-4 px-0.5 pt-1">
-            <div className="min-w-0">
-              <div className="text-[11px] sm:text-xs text-white/85 font-medium glass-text">
-                {dateStr}
+          {/* Clean Borderless Hero Greeting with Compact Circular Profile Avatar + Platform Dot */}
+          <div className="flex items-center justify-between gap-3 sm:gap-4 px-0.5 pt-1">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={(e) => handleOpenProfile(e.currentTarget)}
+                aria-label="باز کردن پروفایل واحد"
+                className="shrink-0 rounded-full focus:outline-none hover:scale-[1.06] active:scale-95 transition-transform"
+              >
+                <PlatformAvatar
+                  name={profile.displayName}
+                  avatarUrl={effectiveAvatarUrl}
+                  avatarColor={profile.avatarColor}
+                  platform={profile.primaryPlatform}
+                  size="sm"
+                  shape="circle"
+                  dotBorderClass="ring-slate-950/90"
+                />
+              </button>
+              <div className="min-w-0">
+                <div className="text-[11px] sm:text-xs text-white/80 font-medium glass-text leading-tight">
+                  {dateStr}
+                </div>
+                <h1 className="text-[22px] sm:text-[30px] font-extrabold text-white mt-0.5 leading-tight tracking-tight drop-shadow-[0_2px_18px_rgba(2,10,28,0.52)] truncate">
+                  سلام{profile.displayName && profile.displayName !== 'کاربر' ? `، ${profile.displayName}` : eitaaInfo.user?.first_name ? `، ${eitaaInfo.user.first_name}` : ''}
+                </h1>
+                <p className="text-[11px] text-white/75 flex items-center gap-1.5 truncate glass-text">
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${PLATFORM_META[profile.primaryPlatform].dotClass}`} />
+                  <span className="truncate">
+                    {PLATFORM_META[profile.primaryPlatform].name}
+                    {profile.handle ? ` · @${profile.handle.replace(/^@+/, '')}` : ''}
+                    {profile.city ? ` · ${profile.city}` : ''}
+                  </span>
+                </p>
               </div>
-              <h1 className="text-2xl sm:text-[34px] font-extrabold text-white mt-0.5 leading-tight tracking-tight drop-shadow-[0_2px_18px_rgba(2,10,28,0.52)] text-balance">
-                سلام{eitaaInfo.user?.first_name ? `، ${eitaaInfo.user.first_name}` : ''}
-              </h1>
-              <p className="text-[11px] sm:text-[13px] text-white/85 mt-0.5 truncate glass-text">
-                {siteConfig.siteName}
-                <span className="hidden sm:inline"> · {siteConfig.greetingSubtitle || 'تجربه شیشه‌ای نسل جدید'}</span>
-              </p>
             </div>
 
             <div className="flex items-center gap-2 shrink-0 pb-0.5">
-              <button
-                onClick={cycleTheme}
-                aria-label="تغییر پوسته"
-                className="h-9 sm:h-10 w-9 sm:w-auto sm:px-3.5 rounded-full glass-pill-btn glass-dock text-white text-xs inline-flex items-center justify-center gap-1.5 transition-all active:scale-95"
-              >
-                {themeMode === 'glass' ? (
-                  <Sparkles className="w-3.5 h-3.5 text-sky-200" />
-                ) : themeMode === 'dark' ? (
-                  <Moon className="w-3.5 h-3.5" />
-                ) : (
-                  <Sun className="w-3.5 h-3.5 text-amber-200" />
-                )}
-                <span className="hidden sm:inline font-medium">
-                  {themeMode === 'glass' ? 'شیشه‌ای' : themeMode === 'dark' ? 'تیره' : 'روشن'}
-                </span>
-              </button>
               <button
                 onClick={() => setSearchOpen(true)}
                 aria-label="جستجو در برنامه‌ها"
@@ -1538,19 +1609,46 @@ export default function App() {
                   }
                 />
               ))}
+              {getActiveCustomApps(siteConfig).map((mod) => (
+                <button
+                  key={mod.id}
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    windowOriginRef.current = {
+                      dx: `${(rect.left + rect.width / 2 - window.innerWidth / 2).toFixed(1)}px`,
+                      dy: `${(rect.top + rect.height / 2 - window.innerHeight / 2).toFixed(1)}px`,
+                      s: 0.14,
+                    };
+                    setWindowContentReady(false);
+                    setActiveApp(null);
+                    setCustomOpenApp(mod);
+                  }}
+                  className="group flex flex-col items-center gap-1.5 focus:outline-none p-1"
+                >
+                  <div
+                    className="w-14 h-14 sm:w-[66px] sm:h-[66px] rounded-[19px] liquid-icon-ring flex items-center justify-center text-white font-black text-xl shadow-[0_12px_28px_rgba(0,0,0,0.36)] ring-1 ring-white/25 group-hover:scale-[1.08] transition-transform"
+                    style={{ background: `linear-gradient(145deg, ${mod.iconColor}, #0f172a)` }}
+                  >
+                    {mod.name.slice(0, 1)}
+                  </div>
+                  <span className="text-[11px] sm:text-xs font-medium text-white drop-shadow-[0_1px_5px_rgba(0,0,0,0.88)] whitespace-nowrap max-w-[78px] truncate">
+                    {mod.name}
+                  </span>
+                </button>
+              ))}
             </div>
           </section>
         </div>
       </main>
 
-      {/* Active App Window (Pure GPU Web Animations API — silky full expansion from icon with zero snap) */}
-      {activeApp && (
+      {/* Active App Window or Custom Admin Module (Zero-snap pure GPU WAAPI morph) */}
+      {(activeApp || customOpenApp) && (
         <div
           className={`fixed inset-0 z-40 sm:p-4 md:p-5 flex items-center justify-center ${
             windowClosing ? 'pointer-events-none' : ''
           }`}
           role="dialog"
-          aria-label={activeMeta ? getLabel(activeMeta.id, activeMeta.name) : 'برنامه'}
+          aria-label={customOpenApp ? customOpenApp.name : activeMeta ? getLabel(activeMeta.id, activeMeta.name) : 'برنامه'}
         >
           <div
             ref={backdropElRef}
@@ -1558,7 +1656,7 @@ export default function App() {
             className="os-backdrop-layer absolute inset-0 bg-slate-950/60"
           />
           <div
-            key={activeApp}
+            key={customOpenApp ? customOpenApp.id : activeApp}
             ref={windowElRef}
             style={{ contain: 'layout paint' }}
             className="os-window-shell relative z-10 w-full h-full max-w-6xl bg-[#070b14] liquid-window rounded-none sm:rounded-[30px] overflow-hidden border-0 sm:border border-white/25 shadow-[0_28px_90px_rgba(0,0,0,0.68)] flex flex-col"
@@ -1573,7 +1671,7 @@ export default function App() {
                 <span>خانه</span>
               </button>
               <span className="text-sm font-bold truncate">
-                {activeMeta ? getLabel(activeMeta.id, activeMeta.name) : ''}
+                {customOpenApp ? customOpenApp.name : activeMeta ? getLabel(activeMeta.id, activeMeta.name) : ''}
               </span>
               <div className="flex items-center gap-2">
                 {activeApp !== 'music' && isPlaying && (
@@ -1596,16 +1694,31 @@ export default function App() {
               </div>
             </div>
 
-            {/* App Body (ultra-light iOS icon splash while zooming, then calm fade-in so 0 frames stall!) */}
+            {/* App Body */}
             <div className="flex-1 overflow-y-auto overflow-x-hidden os-scroll no-scrollbar bg-[#070b14]">
               {!windowContentReady ? (
                 <div className="h-full w-full flex flex-col items-center justify-center gap-4 bg-gradient-to-b from-slate-900/70 to-[#070b14]">
-                  <div className="w-20 h-20 rounded-[24px] overflow-hidden shadow-2xl ring-1 ring-white/25">
-                    <IosAppGlyph id={activeApp} />
-                  </div>
+                  {customOpenApp ? (
+                    <div
+                      className="w-20 h-20 rounded-[24px] flex items-center justify-center text-white text-3xl font-black shadow-2xl ring-1 ring-white/25"
+                      style={{ background: `linear-gradient(145deg, ${customOpenApp.iconColor}, #0f172a)` }}
+                    >
+                      {customOpenApp.name.slice(0, 1)}
+                    </div>
+                  ) : (
+                    activeApp && (
+                      <div className="w-20 h-20 rounded-[24px] overflow-hidden shadow-2xl ring-1 ring-white/25">
+                        <IosAppGlyph id={activeApp} />
+                      </div>
+                    )
+                  )}
                   <div className="text-base font-bold text-white/90">
-                    {activeMeta ? getLabel(activeMeta.id, activeMeta.name) : ''}
+                    {customOpenApp ? customOpenApp.name : activeMeta ? getLabel(activeMeta.id, activeMeta.name) : ''}
                   </div>
+                </div>
+              ) : customOpenApp ? (
+                <div className="h-full w-full animate-calm-fade">
+                  <CustomModuleFrame app={customOpenApp} />
                 </div>
               ) : (
                 <div className="h-full w-full animate-calm-fade">
@@ -1632,6 +1745,7 @@ export default function App() {
                 {activeApp === 'notes' && <NotesApp />}
                 {activeApp === 'settings' && (
                   <SettingsApp
+                    initialSection={settingsInitialSection}
                     themeMode={themeMode}
                     onChangeTheme={setThemeMode}
                     wallpaper={wallpaper}
@@ -1641,12 +1755,29 @@ export default function App() {
                     brightness={brightness}
                     onChangeBrightness={setBrightness}
                     eitaaInfo={eitaaInfo}
-                    playerName={playerName}
-                    onChangePlayerName={setPlayerName}
+                    profile={profile}
+                    onUpdateProfile={handleUpdateProfile}
+                    passcodeEnabled={passcodeState.enabled}
+                    passcodeLength={passcodeState.length}
+                    onPasscodeChanged={refreshPasscodeState}
+                    onLockScreen={handleLockScreen}
+                    siteConfig={siteConfig}
+                    updateNotice={siteConfig.appUpdateNotice}
+                    onApplyUpdate={() => {
+                      const rel = siteConfig.appUpdateNotice;
+                      if (!rel) return;
+                      setDismissedReleaseId(rel.releaseId);
+                      try {
+                        localStorage.setItem('eitaaos_dismissed_release', rel.releaseId);
+                      } catch {}
+                      showToast(`نسخه ${rel.version} اعمال شد`);
+                      if (rel.forceReload) window.setTimeout(() => window.location.reload(), 450);
+                    }}
                     homeOrder={homeOrder}
                     dockOrder={dockOrder}
                     disabledApps={siteConfig.disabledApps}
                     labelOverrides={siteConfig.appLabelOverrides}
+                    customApps={getActiveCustomApps(siteConfig)}
                     onToggleHomeApp={handleToggleHomeApp}
                     onToggleDockApp={handleToggleDockApp}
                     onMoveHomeApp={handleMoveHomeApp}
@@ -1654,6 +1785,10 @@ export default function App() {
                     onResetLayout={handleResetLayout}
                     onEnterEditMode={handleEnterEditMode}
                     onOpenApp={(id) => openApp(id)}
+                    onOpenCustomApp={(mod) => {
+                      setActiveApp(null);
+                      setCustomOpenApp(mod);
+                    }}
                   />
                 )}
                 {activeApp === 'music' && (
@@ -1680,11 +1815,16 @@ export default function App() {
                 )}
                 {activeApp === 'anime' && <AnimeApp extraAnime={extraAnimeCatalog} />}
                 {activeApp === 'games' && (
-                  <GamesHubApp onLaunch={openApp} disabledApps={siteConfig.disabledApps} />
+                  <GamesHubApp
+                    onLaunch={openApp}
+                    disabledApps={siteConfig.disabledApps}
+                    playerProfile={publicPlayerProfile}
+                  />
                 )}
                 {activeApp === 'spy' && (
                   <SpyOnlineApp
                     playerName={playerName}
+                    playerProfile={publicPlayerProfile}
                     onChangePlayerName={setPlayerName}
                     initialRoomCode={deepRoomCode}
                     onVoiceStatusChange={handleVoiceStatusChange}
@@ -1693,11 +1833,17 @@ export default function App() {
                 {activeApp === 'hextris' && <GameHextris />}
                 {activeApp === 'tetris' && <GameTetris />}
                 {activeApp === 'tower' && <GameTower />}
-                {activeApp === 'xo' && <GameXO initialRoomCode={deepRoomCode} />}
+                {activeApp === 'xo' && (
+                  <GameXO initialRoomCode={deepRoomCode} playerProfile={publicPlayerProfile} />
+                )}
                 {activeApp === 'breakout' && <GameBreakout />}
                 {activeApp === 'puzzle2048' && <Game2048 />}
                 {activeApp === 'quiz' && (
-                  <QuizApp playerName={playerName} onChangePlayerName={setPlayerName} />
+                  <QuizApp
+                    playerName={playerName}
+                    playerProfile={publicPlayerProfile}
+                    onChangePlayerName={setPlayerName}
+                  />
                 )}
                 {activeApp === 'dating' && <DatingApp defaultName={playerName} />}
                 {activeApp === 'aichat' && <AiChatApp />}
@@ -1942,8 +2088,36 @@ export default function App() {
         onTogglePlay={handleTogglePlay}
         onNextTrack={handleNextTrack}
         onOpenSettings={handleOpenSettings}
+        onLockScreen={handleLockScreen}
         inEitaa={eitaaInfo.inEitaa}
       />
+
+      {/* First-Time Unified Profile Onboarding */}
+      {!isLocked && !profile.onboardingCompleted && (
+        <ProfileOnboarding
+          initialProfile={profile}
+          onComplete={(next) => {
+            handleUpdateProfile(next);
+            showToast(`خوش آمدید، ${next.displayName}!`);
+          }}
+          onSkip={() => {
+            handleUpdateProfile({ ...profile, onboardingCompleted: true });
+          }}
+        />
+      )}
+
+      {/* iOS-Style Lock Screen */}
+      {isLocked && (
+        <LockScreen
+          wallpaper={wallpaper}
+          now={now}
+          profile={profile}
+          passcodeEnabled={passcodeState.enabled}
+          passcodeLength={passcodeState.length}
+          updateNotice={siteConfig.appUpdateNotice}
+          onUnlock={() => setIsLocked(false)}
+        />
+      )}
     </div>
   );
 }

@@ -5,13 +5,12 @@ import {
   Play,
   RotateCcw,
   Search,
+  Settings,
   SkipForward,
   SlidersHorizontal,
-  Sparkles,
   Timer,
 } from 'lucide-react';
 import type { MusicTrack } from '../../utils/musicEngine';
-import type { ThemeMode } from '../../types/os';
 
 interface DynamicIslandProps {
   expanded: boolean;
@@ -35,10 +34,9 @@ interface DynamicIslandProps {
   spyVoice: { active: boolean; code?: string };
   onOpenSpy: () => void;
   // Quick Actions
-  themeMode: ThemeMode;
-  onCycleTheme: () => void;
   onOpenSearch: () => void;
   onOpenControl: () => void;
+  onOpenSettings?: () => void;
 }
 
 function formatSec(sec: number): string {
@@ -66,10 +64,9 @@ export const DynamicIsland = memo(function DynamicIsland({
   onOpenClock,
   spyVoice,
   onOpenSpy,
-  themeMode,
-  onCycleTheme,
   onOpenSearch,
   onOpenControl,
+  onOpenSettings,
 }: DynamicIslandProps) {
   useEffect(() => {
     if (!expanded) return;
@@ -283,12 +280,13 @@ export const DynamicIsland = memo(function DynamicIsland({
               <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-white/10" onClick={(e) => e.stopPropagation()}>
                 <button
                   onClick={() => {
-                    onCycleTheme();
+                    onCloseExpand();
+                    onOpenSettings?.();
                   }}
                   className="py-2 rounded-2xl bg-white/8 hover:bg-white/15 text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-sky-300" />
-                  <span>{themeMode === 'glass' ? 'شیشه‌ای' : themeMode === 'dark' ? 'تیره' : 'روشن'}</span>
+                  <Settings className="w-3.5 h-3.5 text-sky-300" />
+                  <span>تنظیمات</span>
                 </button>
                 <button
                   onClick={() => {

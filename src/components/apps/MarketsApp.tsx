@@ -109,10 +109,10 @@ export function MarketsApp() {
   const [convId, setConvId] = useState('usd');
   const [convReverse, setConvReverse] = useState(false);
 
-  const loadMarkets = async () => {
+  const loadMarkets = async (forceRefresh = false) => {
     setLoading(true);
     try {
-      const res = await fetch(apiUrl('/api/markets'));
+      const res = await fetch(apiUrl(forceRefresh ? '/api/markets?refresh=1' : '/api/markets'));
       if (!res.ok) throw new Error('err');
       const json = (await res.json()) as MarketsResponse;
       setData(json);
@@ -124,7 +124,7 @@ export function MarketsApp() {
   };
 
   useEffect(() => {
-    loadMarkets();
+    void loadMarkets(false);
   }, []);
 
   const filteredItems = useMemo(() => {
@@ -176,8 +176,14 @@ export function MarketsApp() {
           <div>
             <h2 className="text-xl font-bold">بازار ارز، طلا و رمزارز</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-num">
-              {data?.source === 'live-crypto' ? 'رمزارز زنده + نرخ مرجع' : 'نرخ‌های مرجع'} · آخرین بروزرسانی{' '}
-              {updatedLabel || '—'}
+              {data?.source === 'live-all'
+                ? 'نرخ‌های زنده ارز، طلا و رمزارز'
+                : data?.source === 'live-tgju'
+                  ? 'ارز و طلای زنده + رمزارز مرجع'
+                  : data?.source === 'live-crypto'
+                    ? 'رمزارز زنده + نرخ مرجع'
+                    : 'نرخ‌های مرجع'}{' '}
+              · آخرین بروزرسانی {updatedLabel || '—'}
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -192,7 +198,7 @@ export function MarketsApp() {
               />
             </div>
             <button
-              onClick={loadMarkets}
+              onClick={() => void loadMarkets(true)}
               aria-label="بروزرسانی قیمت‌ها"
               className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors min-h-[40px] min-w-[40px] flex items-center justify-center"
             >

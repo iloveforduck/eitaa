@@ -1,7 +1,17 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { AppId, CustomAnimeItem, CustomMusicItem, SiteConfig, ThemeMode, WallpaperId } from '../src/types/os';
+import type {
+  AppId,
+  AppModuleOverride,
+  AppUpdateNotice,
+  CustomAnimeItem,
+  CustomModuleApp,
+  CustomMusicItem,
+  SiteConfig,
+  ThemeMode,
+  WallpaperId,
+} from '../src/types/os';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const CONFIG_FILE = path.join(DATA_DIR, 'site-config.json');
@@ -12,7 +22,7 @@ const ALLOWED_WALLPAPERS: WallpaperId[] = ['dusk', 'glass', 'ocean', 'desert', '
 const ALLOWED_APPS: AppId[] = [
   'weather', 'markets', 'games', 'spy', 'xo', 'hextris', 'tetris', 'tower',
   'breakout', 'puzzle2048', 'music', 'anime', 'calculator', 'notes', 'clock', 'settings',
-  'quiz', 'dating', 'aichat', 'negareno',
+  'quiz', 'dating', 'aichat', 'negareno', 'camera',
 ];
 
 export const DEFAULT_SITE_CONFIG: SiteConfig = {
@@ -28,6 +38,9 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
   defaultWallpaper: 'glass',
   disabledApps: [],
   appLabelOverrides: {},
+  appModuleOverrides: {},
+  customApps: [],
+  appUpdateNotice: null,
   customCss: '',
   featuredSpyBadge: 'آنلاین چندنفره · ویس و چت زنده',
   customMusic: [],
@@ -175,6 +188,69 @@ export function sanitizeSiteConfig(input: unknown, fallback: SiteConfig = DEFAUL
     })
     .filter((x): x is CustomAnimeItem => x !== null);
 
+  const rawModOverrides =
+    src.appModuleOverrides && typeof src.appModuleOverrides === 'object'
+      ? (src.appModuleOverrides as Record<string, unknown>)
+      : fallback.appModuleOverrides;
+  const appModuleOverrides: Partial<Record<AppId, AppModuleOverride>> = {};
+  for (const [k, v] of Object.entries(rawModOverrides || {})) {
+    if (ALLOWED_APPS.includes(k as AppId) && v && typeof v === 'object') {
+      const ov = v as Record<string, unknown>;
+      appModuleOverrides[k as AppId] = {
+        ...(typeof ov.version === 'string' && ov.version.trim() ? { version: ov.version.trim().slice(0, 16) } : {}),
+        ...(typeof ov.badge === 'string' && ov.badge.trim() ? { badge: ov.badge.trim().slice(0, 16) } : {}),
+        ...(typeof ov.description === 'string' && ov.description.trim()
+          ? { description: ov.description.trim().slice(0, 120) }
+          : {}),
+      };
+    }
+  }
+
+  const rawCustomApps = Array.isArray(src.customApps) ? src.customApps : fallback.customApps || [];
+  const customApps: CustomModuleApp[] = rawCustomApps
+    .slice(0, 24)
+    .map((item): CustomModuleApp | null => {
+      const c = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+      const id = safeStr(c.id, `mod-${crypto.randomUUID().slice(0, 6)}`, 36).replace(/[^a-zA-Z0-9_-]/g, '');
+      const name = safeStr(c.name, '', 32);
+      const url = typeof c.url === 'string' ? c.url.trim() : '';
+      if (!id || !name || !isSafeMediaUrl(url) || !url.startsWith('https://')) return null;
+      const category: CustomModuleApp['category'] =
+        c.category === 'games' || c.category === 'content' ? c.category : 'tools';
+      const iconColor =
+        typeof c.iconColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(c.iconColor) ? c.iconColor : '#0ea5e9';
+      return {
+        id,
+        name,
+        category,
+        version: safeStr(c.version, '1.0.0', 16) || '1.0.0',
+        description: safeStr(c.description, 'ماژول افزوده‌شده از پنل مدیریت', 120),
+        iconColor,
+        url,
+        enabled: c.enabled !== false,
+      };
+    })
+    .filter((x): x is CustomModuleApp => x !== null);
+
+  let appUpdateNotice: AppUpdateNotice | null = fallback.appUpdateNotice || null;
+  if (src.appUpdateNotice === null) {
+    appUpdateNotice = null;
+  } else if (src.appUpdateNotice && typeof src.appUpdateNotice === 'object') {
+    const u = src.appUpdateNotice as Record<string, unknown>;
+    const title = safeStr(u.title, '', 80);
+    const version = safeStr(u.version, '', 20);
+    if (title && version) {
+      appUpdateNotice = {
+        releaseId: safeStr(u.releaseId, `rel-${Date.now()}`, 40).replace(/[^a-zA-Z0-9_-]/g, '') || `rel-${Date.now()}`,
+        version,
+        title,
+        changelog: safeStr(u.changelog, '', 360),
+        forceReload: Boolean(u.forceReload),
+        publishedAt: Number(u.publishedAt) || Date.now(),
+      };
+    }
+  }
+
   return {
     version: (Number(fallback.version) || 1) + 1,
     updatedAt: Date.now(),
@@ -188,6 +264,9 @@ export function sanitizeSiteConfig(input: unknown, fallback: SiteConfig = DEFAUL
     defaultWallpaper,
     disabledApps,
     appLabelOverrides,
+    appModuleOverrides,
+    customApps,
+    appUpdateNotice,
     customCss: sanitizeCustomCss(src.customCss),
     featuredSpyBadge: safeStr(src.featuredSpyBadge, fallback.featuredSpyBadge, 64),
     customMusic,

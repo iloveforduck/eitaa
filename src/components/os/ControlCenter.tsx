@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   ChevronLeft,
+  Lock,
   Maximize2,
   Minimize2,
   Pause,
@@ -32,6 +33,7 @@ interface ControlCenterProps {
   onTogglePlay: () => void;
   onNextTrack: () => void;
   onOpenSettings: () => void;
+  onLockScreen?: () => void;
   inEitaa: boolean;
 }
 
@@ -51,6 +53,7 @@ export function ControlCenter({
   onTogglePlay,
   onNextTrack,
   onOpenSettings,
+  onLockScreen,
   inEitaa,
 }: ControlCenterProps) {
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -237,20 +240,37 @@ export function ControlCenter({
           </div>
         </div>
 
-        {/* Direct shortcut to full Settings */}
-        <button
-          onClick={() => {
-            onClose();
-            onOpenSettings();
-          }}
-          className="relative z-10 w-full rounded-2xl bg-white/10 hover:bg-white/18 border border-white/15 px-3.5 py-2.5 text-xs font-medium flex items-center justify-between transition-colors active:scale-[0.99]"
-        >
-          <span className="inline-flex items-center gap-2">
-            <Settings className="w-4 h-4 opacity-85" />
-            تنظیمات کامل سیستم‌عامل
-          </span>
-          <ChevronLeft className="w-4 h-4 opacity-70" />
-        </button>
+        {/* Quick shortcuts: Lock Screen & full Settings */}
+        <div className="relative z-10 grid grid-cols-1 gap-2">
+          {onLockScreen && (
+            <button
+              onClick={() => {
+                onClose();
+                onLockScreen();
+              }}
+              className="w-full rounded-2xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/30 px-3.5 py-2.5 text-xs font-semibold flex items-center justify-between transition-colors active:scale-[0.99]"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Lock className="w-4 h-4 text-sky-300" />
+                قفل کردن صفحه
+              </span>
+              <ChevronLeft className="w-4 h-4 opacity-70" />
+            </button>
+          )}
+          <button
+            onClick={() => {
+              onClose();
+              onOpenSettings();
+            }}
+            className="w-full rounded-2xl bg-white/10 hover:bg-white/18 border border-white/15 px-3.5 py-2.5 text-xs font-medium flex items-center justify-between transition-colors active:scale-[0.99]"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Settings className="w-4 h-4 opacity-85" />
+              تنظیمات کامل سیستم‌عامل
+            </span>
+            <ChevronLeft className="w-4 h-4 opacity-70" />
+          </button>
+        </div>
       </div>
     </div>
   );

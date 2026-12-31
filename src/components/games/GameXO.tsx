@@ -1,9 +1,22 @@
 import { useState, useEffect } from 'react';
-import { Copy, RotateCcw, Users, Bot, Check } from 'lucide-react';
+import { Copy, RotateCcw, Users, Bot, Check, Shuffle, Loader2, Clock, Radar } from 'lucide-react';
 import { checkWinnerXO, getBestMoveXO, type BoardXO } from '../../games/tictactoe';
 import { useSocket } from '../../hooks/useSocket';
 import { playPoint, playTap, playWin } from '../../utils/soundFx';
 import { triggerHaptic } from '../../utils/eitaa';
+import { PlatformAvatar } from '../os/PlatformAvatar';
+import { PLATFORM_META, type MessengerPlatform, type PublicPlayerProfile } from '../../types/profile';
+import { GameArtworkIcon } from './GameIcons';
+
+interface XoPlayerView {
+  id: string;
+  name: string;
+  handle?: string;
+  platform?: MessengerPlatform;
+  avatarColor?: string;
+  avatarUrl?: string;
+  mark: 'X' | 'O';
+}
 
 interface XoRoomView {
   code: string;
@@ -12,7 +25,7 @@ interface XoRoomView {
   scores: { X: number; O: number; draw: number };
   winner: 'X' | 'O' | 'draw' | null;
   winLine: number[] | null;
-  players: Array<{ id: string; name: string; mark: 'X' | 'O' }>;
+  players: XoPlayerView[];
 }
 
 function AnimatedMark({ mark }: { mark: 'X' | 'O' | null }) {
@@ -32,7 +45,13 @@ function AnimatedMark({ mark }: { mark: 'X' | 'O' | null }) {
   );
 }
 
-export function GameXO({ initialRoomCode }: { initialRoomCode?: string }) {
+export function GameXO({
+  initialRoomCode,
+  playerProfile,
+}: {
+  initialRoomCode?: string;
+  playerProfile?: PublicPlayerProfile;
+}) {
   const [mode, setMode] = useState<'bot' | 'online'>(initialRoomCode ? 'online' : 'bot');
   const [difficulty, setDifficulty] = useState<'easy' | 'pro'>('pro');
   const [board, setBoard] = useState<BoardXO>(Array(9).fill(null));
@@ -45,6 +64,7 @@ export function GameXO({ initialRoomCode }: { initialRoomCode?: string }) {
   const [selfMark, setSelfMark] = useState<'X' | 'O' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [waitSec, setWaitSec] = useState(0);
 
   const { send } = useSocket((msg) => {
     if (msg.type === 'xo:state') {
@@ -62,9 +82,20 @@ export function GameXO({ initialRoomCode }: { initialRoomCode?: string }) {
 
   useEffect(() => {
     if (initialRoomCode) {
-      send({ type: 'xo:join', code: initialRoomCode });
+      send({ type: 'xo:join', code: initialRoomCode, profile: playerProfile });
     }
-  }, [initialRoomCode, send]);
+  }, [initialRoomCode, playerProfile, send]);
+
+  const isWaitingOpponent = mode === 'online' && !!onlineRoom && onlineRoom.players.length < 2;
+
+  useEffect(() => {
+    if (!isWaitingOpponent) {
+      setWaitSec(0);
+      return;
+    }
+    const id = window.setInterval(() => setWaitSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [isWaitingOpponent]);
 
   useEffect(() => {
     if (mode !== 'bot' || result.winner || turn !== 'O') return;
@@ -182,23 +213,39 @@ export function GameXO({ initialRoomCode }: { initialRoomCode?: string }) {
 
         {mode === 'online' && !onlineRoom && (
           <div className="rounded-[28px] bg-white/[0.045] backdrop-blur-xl border border-white/[0.12] p-6 space-y-5 shadow-[0_20px_60px_rgba(0,0,0,0.45)]">
-            <div className="flex items-center justify-center gap-5 py-2" dir="ltr">
-              <div className="w-14 h-14 rounded-2xl bg-cyan-500/15 border border-cyan-400/35 flex items-center justify-center text-cyan-300 font-black text-2xl">
-                X
-              </div>
-              <span className="text-xs font-mono-num font-bold tracking-widest text-white/40">VS</span>
-              <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-400/35 flex items-center justify-center text-rose-300 font-black text-2xl">
-                O
+            <div className="flex flex-col items-center gap-3 pt-1">
+              <GameArtworkIcon id="xo" className="w-16 h-16 drop-shadow-[0_14px_30px_rgba(56,189,248,0.28)]" />
+              <div className="flex items-center justify-center gap-4" dir="ltr">
+                <div className="px-3 py-1 rounded-xl bg-cyan-500/15 border border-cyan-400/30 text-cyan-300 font-black text-sm">
+                  X
+                </div>
+                <span className="text-[11px] font-mono-num font-bold tracking-widest text-white/40">VS</span>
+                <div className="px-3 py-1 rounded-xl bg-rose-500/15 border border-rose-400/30 text-rose-300 font-black text-sm">
+                  O
+                </div>
               </div>
             </div>
             <p className="text-xs text-white/65 text-center leading-relaxed">
               یک دوئل دو نفره بسازید و کد اتاق را برای حریف بفرستید، یا مستقیم وارد زمین مسابقه شوید.
             </p>
             <button
-              onClick={() => send({ type: 'xo:create' })}
-              className="w-full py-3 rounded-2xl bg-gradient-to-l from-cyan-400 to-sky-500 hover:brightness-110 text-slate-950 font-extrabold text-sm transition-all active:scale-[0.985] shadow-[0_10px_28px_rgba(56,189,248,0.28)]"
+              onClick={() => {
+                playTap();
+                send({ type: 'xo:random_match', profile: playerProfile });
+              }}
+              className="w-full py-3.5 rounded-2xl bg-gradient-to-l from-cyan-400 via-sky-400 to-indigo-400 hover:brightness-110 text-slate-950 font-black text-sm transition-all active:scale-[0.985] shadow-[0_12px_30px_rgba(56,189,248,0.3)] inline-flex items-center justify-center gap-2"
             >
-              ایجاد زمین دوئل جدید
+              <Shuffle className="w-4 h-4" />
+              <span>بازی تصادفی با حریف آنلاین</span>
+            </button>
+            <button
+              onClick={() => {
+                playTap();
+                send({ type: 'xo:create', profile: playerProfile });
+              }}
+              className="w-full py-2.5 rounded-2xl bg-white/[0.08] hover:bg-white/[0.14] border border-white/12 text-white font-bold text-xs transition-all active:scale-[0.985]"
+            >
+              ایجاد زمین دوئل خصوصی با کد
             </button>
             <div className="flex items-center gap-2 pt-1">
               <input
@@ -210,7 +257,7 @@ export function GameXO({ initialRoomCode }: { initialRoomCode?: string }) {
                 className="flex-1 px-4 py-2.5 rounded-2xl bg-black/35 border border-white/12 text-sm font-mono-num uppercase text-center tracking-widest focus:outline-none focus:border-cyan-400/50"
               />
               <button
-                onClick={() => send({ type: 'xo:join', code: roomInput })}
+                onClick={() => send({ type: 'xo:join', code: roomInput, profile: playerProfile })}
                 className="px-5 py-2.5 rounded-2xl bg-white text-slate-950 text-sm font-bold hover:bg-white/90 active:scale-95 transition-all"
               >
                 ورود
@@ -220,22 +267,171 @@ export function GameXO({ initialRoomCode }: { initialRoomCode?: string }) {
           </div>
         )}
 
-        {(mode === 'bot' || onlineRoom) && (
+        {isWaitingOpponent && onlineRoom && (
+          <div className="rounded-[30px] bg-white/[0.045] backdrop-blur-xl border border-white/[0.12] p-6 space-y-6 shadow-[0_24px_65px_rgba(0,0,0,0.48)] text-center">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/30 text-[11px] font-semibold text-cyan-200">
+                <Radar className="w-3.5 h-3.5 animate-pulse" />
+                <span>لابی انتظار دوئل آنلاین</span>
+              </div>
+              <h3 className="text-lg font-black tracking-tight pt-1">در حال جستجوی حریف برای دوئل...</h3>
+              <p className="text-xs text-white/55">
+                کد اتاق را برای دوستتان بفرستید یا منتظر پیوستن یک بازیکن آنلاین بمانید.
+              </p>
+            </div>
+
+            {/* Animated VS Arena Slots */}
+            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 py-2" dir="ltr">
+              {(() => {
+                const host = onlineRoom.players[0];
+                return (
+                  <div className="rounded-2xl bg-cyan-500/[0.08] border border-cyan-400/30 p-3.5 flex flex-col items-center gap-2 min-w-0">
+                    <div className="relative">
+                      <PlatformAvatar
+                        name={host?.name || playerProfile?.name || 'شما'}
+                        avatarUrl={host?.avatarUrl || playerProfile?.avatarUrl}
+                        avatarColor={host?.avatarColor || playerProfile?.avatarColor || '#0ea5e9'}
+                        platform={host?.platform || playerProfile?.platform || 'eitaa'}
+                        size="md"
+                        dotBorderClass="ring-[#0a1322]"
+                      />
+                      <span className="absolute -top-1.5 -left-1.5 w-5 h-5 rounded-full bg-cyan-400 text-slate-950 font-black text-[10px] flex items-center justify-center shadow">
+                        {host?.mark || 'X'}
+                      </span>
+                    </div>
+                    <div className="w-full min-w-0" dir="rtl">
+                      <div className="text-xs font-bold truncate">{host?.name || playerProfile?.name || 'شما'}</div>
+                      <div className="text-[10px] text-white/45 truncate" dir="ltr">
+                        {(host?.handle || playerProfile?.handle)
+                          ? `@${(host?.handle || playerProfile?.handle || '').replace(/^@+/, '')}`
+                          : PLATFORM_META[host?.platform || playerProfile?.platform || 'eitaa'].name}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div className="flex flex-col items-center gap-1">
+                <span className="text-xs font-mono-num font-black tracking-widest text-white/45">VS</span>
+                <div className="inline-flex items-center gap-1 text-[10px] font-mono-num text-cyan-300/90 tabular-nums">
+                  <Clock className="w-3 h-3" />
+                  <span>{String(Math.floor(waitSec / 60)).padStart(2, '0')}:{String(waitSec % 60).padStart(2, '0')}</span>
+                </div>
+              </div>
+
+              <div className="rounded-2xl bg-rose-500/[0.06] border border-dashed border-rose-400/35 p-3.5 flex flex-col items-center gap-2 min-w-0">
+                <div className="relative w-11 h-11 flex items-center justify-center">
+                  <span className="absolute inset-0 rounded-full border border-rose-400/40 animate-ping" />
+                  <span className="w-11 h-11 rounded-full bg-rose-500/15 border border-rose-400/40 flex items-center justify-center text-rose-300">
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  </span>
+                  <span className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-rose-400 text-slate-950 font-black text-[10px] flex items-center justify-center shadow">
+                    O
+                  </span>
+                </div>
+                <div className="w-full min-w-0" dir="rtl">
+                  <div className="text-xs font-semibold text-rose-200/90 truncate">در انتظار حریف</div>
+                  <div className="text-[10px] text-white/40 truncate">در حال جستجو...</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Room Code + Invite + Leave */}
+            <div className="rounded-2xl bg-black/30 border border-white/10 p-3 flex items-center justify-between gap-2">
+              <div className="text-right">
+                <div className="text-[10px] text-white/45">کد اختصاصی اتاق</div>
+                <div className="font-mono-num text-base font-black tracking-[0.22em] text-cyan-300" dir="ltr">
+                  {onlineRoom.code}
+                </div>
+              </div>
+              <button
+                onClick={copyInvite}
+                className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold inline-flex items-center gap-1.5 transition-colors active:scale-95"
+              >
+                {copied ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copied ? 'کپی شد' : 'کپی لینک دعوت'}</span>
+              </button>
+            </div>
+
+            <button
+              onClick={() => send({ type: 'xo:leave' })}
+              className="w-full py-2.5 rounded-2xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/25 text-rose-200 text-xs font-bold transition-colors"
+            >
+              لغو و بازگشت به منوی دوئل
+            </button>
+          </div>
+        )}
+
+        {(mode === 'bot' || (onlineRoom && !isWaitingOpponent)) && (
           <>
             {mode === 'online' && onlineRoom && (
-              <div className="rounded-2xl bg-white/[0.05] border border-white/10 px-4 py-3 flex items-center justify-between gap-2 text-xs">
-                <div className="text-white/80">
-                  کد زمین: <strong className="font-mono-num text-cyan-300 text-sm">{onlineRoom.code}</strong> · نقش:{' '}
-                  <strong className={selfMark === 'X' ? 'text-cyan-300' : 'text-rose-300'}>{selfMark}</strong> ({onlineRoom.players.length}/۲)
+              <div className="space-y-2.5">
+                <div className="rounded-2xl bg-white/[0.05] border border-white/10 px-4 py-3 flex items-center justify-between gap-2 text-xs">
+                  <div className="text-white/80">
+                    کد زمین: <strong className="font-mono-num text-cyan-300 text-sm">{onlineRoom.code}</strong> · نقش:{' '}
+                    <strong className={selfMark === 'X' ? 'text-cyan-300' : 'text-rose-300'}>{selfMark}</strong> ({onlineRoom.players.length}/۲)
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button onClick={copyInvite} className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 inline-flex items-center gap-1 transition-colors">
+                      {copied ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>کپی لینک</span>
+                    </button>
+                    <button onClick={() => send({ type: 'xo:leave' })} className="px-2.5 py-1.5 rounded-xl text-rose-300 hover:bg-rose-500/15 transition-colors">
+                      خروج
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <button onClick={copyInvite} className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 inline-flex items-center gap-1 transition-colors">
-                    {copied ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>کپی لینک</span>
-                  </button>
-                  <button onClick={() => send({ type: 'xo:leave' })} className="px-2.5 py-1.5 rounded-xl text-rose-300 hover:bg-rose-500/15 transition-colors">
-                    خروج
-                  </button>
+
+                {/* Versus Players Strip with Platform Dots */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  {(['X', 'O'] as const).map((mark) => {
+                    const p = onlineRoom.players.find((pl) => pl.mark === mark);
+                    const isTurn = onlineRoom.turn === mark && !onlineRoom.winner && onlineRoom.players.length === 2;
+                    return (
+                      <div
+                        key={mark}
+                        className={`rounded-2xl px-3 py-2.5 border flex items-center gap-2.5 transition-all ${
+                          isTurn
+                            ? mark === 'X'
+                              ? 'bg-cyan-500/15 border-cyan-400/50'
+                              : 'bg-rose-500/15 border-rose-400/50'
+                            : 'bg-white/[0.04] border-white/10'
+                        }`}
+                      >
+                        {p ? (
+                          <>
+                            <PlatformAvatar
+                              name={p.name}
+                              avatarUrl={p.avatarUrl}
+                              avatarColor={p.avatarColor || (mark === 'X' ? '#0ea5e9' : '#f43f5e')}
+                              platform={p.platform || 'eitaa'}
+                              size="sm"
+                              dotBorderClass="ring-[#070b14]"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold truncate flex items-center gap-1">
+                                <span className="truncate">{p.name}</span>
+                                <span className={`font-mono-num text-[10px] ${mark === 'X' ? 'text-cyan-300' : 'text-rose-300'}`}>({mark})</span>
+                              </div>
+                              <div className="text-[10px] text-white/45 truncate" dir="ltr">
+                                {p.handle ? `@${p.handle.replace(/^@+/, '')}` : PLATFORM_META[p.platform || 'eitaa'].name}
+                              </div>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="w-9 h-9 rounded-[13px] bg-white/[0.06] border border-dashed border-white/20 flex items-center justify-center shrink-0">
+                              <Loader2 className="w-4 h-4 text-white/50 animate-spin" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-white/60">در انتظار حریف...</div>
+                              <div className="text-[10px] text-white/35">نوبت {mark}</div>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

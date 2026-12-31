@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   Crown,
   FolderPlus,
   LogOut,
   Play,
   Plus,
+  Radar,
   Shuffle,
   Trophy,
   Users,
@@ -17,6 +20,9 @@ import { useSocket } from '../../hooks/useSocket';
 import { playPoint, playTap, playWin } from '../../utils/soundFx';
 import { triggerHaptic } from '../../utils/eitaa';
 import type { QuizCategory } from '../../data/quizQuestions';
+import { PlatformAvatar } from '../os/PlatformAvatar';
+import { PLATFORM_META, type MessengerPlatform, type PublicPlayerProfile } from '../../types/profile';
+import { GameArtworkIcon } from './GameIcons';
 
 interface QuizRoomPublic {
   code: string;
@@ -31,7 +37,10 @@ interface QuizRoomPublic {
 interface QuizPlayerView {
   id: string;
   name: string;
+  handle?: string;
+  platform?: MessengerPlatform;
   avatarColor: string;
+  avatarUrl?: string;
   score: number;
   streak: number;
   answered: boolean;
@@ -65,9 +74,10 @@ interface QuizRoomState {
 interface QuizAppProps {
   playerName: string;
   onChangePlayerName: (name: string) => void;
+  playerProfile?: PublicPlayerProfile;
 }
 
-export function QuizApp({ playerName, onChangePlayerName }: QuizAppProps) {
+export function QuizApp({ playerName, onChangePlayerName, playerProfile }: QuizAppProps) {
   const [view, setView] = useState<'hub' | 'bank'>('hub');
   const [categories, setCategories] = useState<QuizCategory[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -77,6 +87,16 @@ export function QuizApp({ playerName, onChangePlayerName }: QuizAppProps) {
   const [room, setRoom] = useState<QuizRoomState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [timeLeft, setTimeLeft] = useState(0);
+  const [searching, setSearching] = useState(false);
+  const [searchSec, setSearchSec] = useState(0);
+  const [copied, setCopied] = useState(false);
+  const pendingMatchRef = useRef<number | null>(null);
+
+  const searchMessages = [
+    'در حال جستجوی حریفان آنلاین...',
+    'آماده‌سازی سوالات استودیو...',
+    'چینش صندلی‌های رقابت زنده...',
+  ];
 
   // Room setup state
   const [selectedCat, setSelectedCat] = useState<string>('random');
@@ -119,6 +139,7 @@ export function QuizApp({ playerName, onChangePlayerName }: QuizAppProps) {
       case 'quiz:state': {
         const next = msg.room as QuizRoomState;
         setError(null);
+        setSearching(false);
         if (next.phase === 'ended' && room?.phase !== 'ended') playWin();
         if (next.phase === 'reveal' && room?.phase === 'question') {
           const me = next.players.find((p) => p.id === socket.clientId);
@@ -129,8 +150,10 @@ export function QuizApp({ playerName, onChangePlayerName }: QuizAppProps) {
       }
       case 'quiz:left':
         setRoom(null);
+        setSearching(false);
         break;
       case 'quiz:error':
+        setSearching(false);
         setError(String(msg.message || 'خطا در اتاق کوییز'));
         break;
     }
@@ -152,6 +175,54 @@ export function QuizApp({ playerName, onChangePlayerName }: QuizAppProps) {
     const id = window.setInterval(update, 250);
     return () => window.clearInterval(id);
   }, [room?.endsAt, room?.phase]);
+
+  useEffect(() => {
+    if (!searching) {
+      setSearchSec(0);
+      return;
+    }
+    const id = window.setInterval(() => setSearchSec((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [searching]);
+
+  useEffect(() => {
+    return () => {
+      if (pendingMatchRef.current) window.clearTimeout(pendingMatchRef.current);
+    };
+  }, []);
+
+  const startQuickMatch = () => {
+    playTap();
+    triggerHaptic('light');
+    setError(null);
+    setSearching(true);
+    if (pendingMatchRef.current) window.clearTimeout(pendingMatchRef.current);
+    pendingMatchRef.current = window.setTimeout(() => {
+      send({
+        type: 'quiz:random_match',
+        name: playerName,
+        profile: playerProfile ? { ...playerProfile, name: playerName.trim() || playerProfile.name } : undefined,
+        categoryId: selectedCat,
+        questionCount,
+        timePerQuestion,
+      });
+    }, 850);
+  };
+
+  const cancelQuickMatch = () => {
+    if (pendingMatchRef.current) {
+      window.clearTimeout(pendingMatchRef.current);
+      pendingMatchRef.current = null;
+    }
+    setSearching(false);
+  };
+
+  const copyQuizInvite = (code: string) => {
+    const url = `${window.location.origin}?tgWebAppStartParam=quiz_${code}`;
+    navigator.clipboard?.writeText(url).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
 
   const handleCreateCategory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -254,36 +325,70 @@ export function QuizApp({ playerName, onChangePlayerName }: QuizAppProps) {
 
           {/* Lobby */}
           {room.phase === 'lobby' && (
-            <div className="rounded-3xl bg-white/[0.05] border border-white/10 p-6 space-y-5 text-center">
-              <h3 className="text-xl font-bold">در انتظار شروع مسابقه گروهی</h3>
-              <p className="text-xs text-slate-400">
-                کد اتاق <strong className="text-amber-300 font-mono-num">{room.code}</strong> را برای دوستانتان بفرستید تا بپیوندند.
-              </p>
+            <div className="rounded-[30px] bg-white/[0.05] border border-white/12 p-6 sm:p-8 space-y-6 text-center shadow-[0_24px_60px_rgba(0,0,0,0.4)]">
+              <div className="space-y-2">
+                <GameArtworkIcon id="quiz" className="w-16 h-16 mx-auto drop-shadow-[0_14px_30px_rgba(168,85,247,0.35)]" />
+                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-fuchsia-500/15 border border-fuchsia-400/30 text-[11px] font-semibold text-fuchsia-200">
+                  <Users className="w-3.5 h-3.5" />
+                  <span className="font-num">لابی مسابقه · {room.players.length}/۴ صندلی</span>
+                </div>
+                <h3 className="text-xl font-black tracking-tight">در انتظار شروع مسابقه گروهی</h3>
+                <p className="text-xs text-slate-300/80">
+                  کد اتاق <strong className="text-amber-300 font-mono-num tracking-wider">{room.code}</strong> را برای دوستانتان بفرستید تا روی صندلی‌های خالی بنشینند.
+                </p>
+              </div>
+
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-2xl mx-auto">
                 {room.players.map((p) => (
-                  <div key={p.id} className="rounded-2xl bg-slate-900 border border-white/10 p-3 flex flex-col items-center gap-2">
-                    <div
-                      className="w-11 h-11 rounded-full flex items-center justify-center font-bold text-white"
-                      style={{ backgroundColor: p.avatarColor }}
-                    >
-                      {p.name.slice(0, 1)}
-                    </div>
-                    <div className="text-xs font-semibold truncate w-full flex items-center justify-center gap-1">
+                  <div key={p.id} className="rounded-2xl bg-slate-900/90 border border-fuchsia-400/25 p-3.5 flex flex-col items-center gap-2 shadow-sm">
+                    <PlatformAvatar
+                      name={p.name}
+                      avatarUrl={p.avatarUrl}
+                      avatarColor={p.avatarColor}
+                      platform={p.platform || 'eitaa'}
+                      size="md"
+                      dotBorderClass="ring-slate-900"
+                    />
+                    <div className="text-xs font-bold truncate w-full flex items-center justify-center gap-1">
                       {p.isHost && <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
                       <span className="truncate">{p.name}</span>
                     </div>
+                    <div className="text-[10px] text-white/45 truncate w-full text-center" dir="ltr">
+                      {p.handle ? `@${p.handle.replace(/^@+/, '')}` : p.isBot ? 'ربات هوشمند' : PLATFORM_META[p.platform || 'eitaa'].name}
+                    </div>
+                  </div>
+                ))}
+                {Array.from({ length: Math.max(0, 4 - room.players.length) }).map((_, idx) => (
+                  <div
+                    key={`empty-${idx}`}
+                    className="rounded-2xl bg-white/[0.025] border border-dashed border-white/15 p-3.5 flex flex-col items-center justify-center gap-2 min-h-[118px]"
+                  >
+                    <div className="w-11 h-11 rounded-full bg-white/[0.04] border border-dashed border-white/20 flex items-center justify-center text-white/30">
+                      <Users className="w-4 h-4" />
+                    </div>
+                    <div className="text-[11px] font-medium text-white/40">در انتظار بازیکن...</div>
                   </div>
                 ))}
               </div>
-              {isHost && (
+
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
                 <button
-                  onClick={() => send({ type: 'quiz:start' })}
-                  className="px-8 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm inline-flex items-center gap-2"
+                  onClick={() => copyQuizInvite(room.code)}
+                  className="px-5 py-3 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/12 text-white font-bold text-xs inline-flex items-center gap-1.5 transition-all active:scale-95"
                 >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>شروع چالش</span>
+                  {copied ? <Check className="w-4 h-4 text-emerald-300" /> : <Copy className="w-4 h-4" />}
+                  <span>{copied ? 'لینک کپی شد' : 'کپی لینک دعوت'}</span>
                 </button>
-              )}
+                {isHost && (
+                  <button
+                    onClick={() => send({ type: 'quiz:start' })}
+                    className="px-8 py-3 rounded-2xl bg-gradient-to-l from-amber-300 to-amber-400 hover:brightness-105 text-slate-950 font-black text-sm inline-flex items-center gap-2 shadow-[0_12px_28px_rgba(251,191,36,0.28)] active:scale-95 transition-all"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>شروع چالش</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
 
@@ -352,16 +457,18 @@ export function QuizApp({ playerName, onChangePlayerName }: QuizAppProps) {
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span className="text-xs font-num font-bold text-amber-300 w-5">{idx + 1}</span>
-                        <div
-                          className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-white text-xs shrink-0"
-                          style={{ backgroundColor: p.avatarColor }}
-                        >
-                          {p.name.slice(0, 1)}
-                        </div>
+                        <PlatformAvatar
+                          name={p.name}
+                          avatarUrl={p.avatarUrl}
+                          avatarColor={p.avatarColor}
+                          platform={p.platform || 'eitaa'}
+                          size="sm"
+                          dotBorderClass="ring-slate-900"
+                        />
                         <div className="min-w-0">
                           <div className="text-xs font-semibold truncate">{p.name}</div>
-                          <div className="text-[10px] text-slate-400">
-                            {p.answered ? 'پاسخ داد' : 'در حال فکر کردن...'}
+                          <div className="text-[10px] text-slate-400 truncate">
+                            {p.answered ? 'پاسخ داد' : p.handle ? `@${p.handle.replace(/^@+/, '')}` : 'در حال فکر کردن...'}
                           </div>
                         </div>
                       </div>
@@ -389,9 +496,24 @@ export function QuizApp({ playerName, onChangePlayerName }: QuizAppProps) {
                     key={p.id}
                     className="px-4 py-3 rounded-2xl bg-slate-950/70 border border-white/10 flex items-center justify-between"
                   >
-                    <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
                       <span className="font-num font-bold text-amber-300">#{idx + 1}</span>
-                      <span className="font-semibold text-sm">{p.name}</span>
+                      <PlatformAvatar
+                        name={p.name}
+                        avatarUrl={p.avatarUrl}
+                        avatarColor={p.avatarColor}
+                        platform={p.platform || 'eitaa'}
+                        size="xs"
+                        dotBorderClass="ring-slate-950"
+                      />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-sm truncate">{p.name}</div>
+                        {p.handle && (
+                          <div className="text-[10px] text-white/45 truncate" dir="ltr">
+                            @{p.handle.replace(/^@+/, '')}
+                          </div>
+                        )}
+                      </div>
                     </div>
                     <span className="font-num font-extrabold text-emerald-300">{p.score}</span>
                   </div>
@@ -463,9 +585,7 @@ export function QuizApp({ playerName, onChangePlayerName }: QuizAppProps) {
             <section className="relative overflow-hidden rounded-[30px] bg-[radial-gradient(ellipse_at_top_left,_rgba(217,70,239,0.28),_transparent_48%),radial-gradient(ellipse_at_bottom_right,_rgba(251,191,36,0.18),_transparent_48%),linear-gradient(135deg,rgba(30,27,75,0.95),rgba(46,16,101,0.85),rgba(74,4,78,0.8))] border border-fuchsia-300/25 p-5 sm:p-7 shadow-[0_24px_70px_rgba(0,0,0,0.45)]">
               <div className="relative flex flex-col lg:flex-row lg:items-center justify-between gap-5">
                 <div className="flex items-start sm:items-center gap-4">
-                  <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-br from-amber-300 via-amber-400 to-orange-500 text-slate-950 flex items-center justify-center shrink-0 shadow-[0_12px_30px_rgba(251,191,36,0.32)]">
-                    <Trophy className="w-7 h-7 sm:w-8 sm:h-8" />
-                  </div>
+                  <GameArtworkIcon id="quiz" className="w-14 h-14 sm:w-16 sm:h-16 shrink-0 drop-shadow-[0_12px_28px_rgba(251,191,36,0.28)]" />
                   <div className="space-y-1.5 min-w-0">
                     <div className="inline-flex items-center gap-1.5 text-[10px] font-mono-num tracking-widest text-amber-200/90 bg-white/10 px-2.5 py-0.5 rounded-full">
                       <span>ON AIR</span>
@@ -480,23 +600,26 @@ export function QuizApp({ playerName, onChangePlayerName }: QuizAppProps) {
                 </div>
 
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
-                  <input
-                    value={playerName}
-                    onChange={(e) => onChangePlayerName(e.target.value)}
-                    placeholder="نام نمایشی شما"
-                    className="px-4 py-3 rounded-2xl bg-slate-950/60 border border-white/15 text-sm font-medium focus:outline-none focus:border-amber-300/60 sm:w-44"
-                  />
+                  <div className="flex items-center gap-2">
+                    {playerProfile && (
+                      <PlatformAvatar
+                        name={playerName.trim() || playerProfile.name}
+                        avatarUrl={playerProfile.avatarUrl}
+                        avatarColor={playerProfile.avatarColor}
+                        platform={playerProfile.platform}
+                        size="sm"
+                        dotBorderClass="ring-indigo-950"
+                      />
+                    )}
+                    <input
+                      value={playerName}
+                      onChange={(e) => onChangePlayerName(e.target.value)}
+                      placeholder="نام نمایشی شما"
+                      className="px-4 py-3 rounded-2xl bg-slate-950/60 border border-white/15 text-sm font-medium focus:outline-none focus:border-amber-300/60 sm:w-44 flex-1"
+                    />
+                  </div>
                   <button
-                    onClick={() => {
-                      playTap();
-                      send({
-                        type: 'quiz:random_match',
-                        name: playerName,
-                        categoryId: selectedCat,
-                        questionCount,
-                        timePerQuestion,
-                      });
-                    }}
+                    onClick={startQuickMatch}
                     className="px-6 py-3 rounded-2xl bg-gradient-to-l from-amber-300 via-amber-400 to-orange-400 text-slate-950 font-black text-sm inline-flex items-center justify-center gap-2 hover:brightness-105 active:scale-[0.985] transition-all shadow-[0_12px_28px_rgba(251,191,36,0.3)] whitespace-nowrap"
                   >
                     <Shuffle className="w-4 h-4" />
@@ -589,6 +712,7 @@ export function QuizApp({ playerName, onChangePlayerName }: QuizAppProps) {
                       send({
                         type: 'quiz:create',
                         name: playerName,
+                        profile: playerProfile ? { ...playerProfile, name: playerName.trim() || playerProfile.name } : undefined,
                         title: roomTitle.trim() || undefined,
                         categoryId: selectedCat,
                         questionCount,
@@ -619,7 +743,14 @@ export function QuizApp({ playerName, onChangePlayerName }: QuizAppProps) {
                     className="w-full px-4 py-2.5 rounded-xl bg-slate-950/70 border border-white/10 font-mono-num text-center tracking-[0.3em] uppercase text-sm focus:outline-none focus:border-amber-300/60"
                   />
                   <button
-                    onClick={() => send({ type: 'quiz:join', code: joinCode, name: playerName })}
+                    onClick={() =>
+                      send({
+                        type: 'quiz:join',
+                        code: joinCode,
+                        name: playerName,
+                        profile: playerProfile ? { ...playerProfile, name: playerName.trim() || playerProfile.name } : undefined,
+                      })
+                    }
                     className="w-full py-2.5 rounded-xl bg-white text-slate-950 font-bold text-xs hover:bg-white/90 transition-all active:scale-[0.98]"
                   >
                     ورود به استودیو
@@ -650,7 +781,14 @@ export function QuizApp({ playerName, onChangePlayerName }: QuizAppProps) {
                           </div>
                         </div>
                         <button
-                          onClick={() => send({ type: 'quiz:join', code: r.code, name: playerName })}
+                          onClick={() =>
+                            send({
+                              type: 'quiz:join',
+                              code: r.code,
+                              name: playerName,
+                              profile: playerProfile ? { ...playerProfile, name: playerName.trim() || playerProfile.name } : undefined,
+                            })
+                          }
                           className="px-3 py-1.5 rounded-lg bg-fuchsia-500 hover:bg-fuchsia-400 text-[11px] font-bold shrink-0"
                         >
                           ورود
@@ -739,6 +877,44 @@ export function QuizApp({ playerName, onChangePlayerName }: QuizAppProps) {
           </div>
         )}
       </div>
+
+      {/* Studio Matchmaking Radar Overlay */}
+      {searching && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xl flex items-center justify-center p-4 animate-calm-fade">
+          <div className="w-full max-w-sm rounded-[32px] bg-[radial-gradient(ellipse_at_top,_rgba(217,70,239,0.22),_transparent_60%),#121226] border border-fuchsia-300/25 p-7 text-center space-y-5 shadow-[0_30px_80px_rgba(0,0,0,0.65)]">
+            <div className="relative w-28 h-28 mx-auto flex items-center justify-center">
+              <span className="absolute inset-0 rounded-full border border-fuchsia-400/35 animate-ping" />
+              <span className="absolute inset-3 rounded-full border border-amber-300/35 animate-pulse" />
+              <PlatformAvatar
+                name={playerName.trim() || playerProfile?.name || 'بازیکن'}
+                avatarUrl={playerProfile?.avatarUrl}
+                avatarColor={playerProfile?.avatarColor || '#8b5cf6'}
+                platform={playerProfile?.platform || 'eitaa'}
+                size="lg"
+                dotBorderClass="ring-[#121226]"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/15 border border-amber-300/30 text-[11px] font-semibold text-amber-200">
+                <Radar className="w-3.5 h-3.5 animate-pulse" />
+                <span>اتصال به استودیو مسابقه</span>
+              </div>
+              <h3 className="text-base font-black">{searchMessages[searchSec % searchMessages.length]}</h3>
+              <p className="text-xs text-white/55 font-mono-num tabular-nums">
+                {String(Math.floor(searchSec / 60)).padStart(2, '0')}:{String(searchSec % 60).padStart(2, '0')} · {questionCount} سوال · {timePerQuestion} ثانیه
+              </p>
+            </div>
+
+            <button
+              onClick={cancelQuickMatch}
+              className="w-full py-2.5 rounded-2xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white/90 transition-colors"
+            >
+              لغو جستجو
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

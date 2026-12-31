@@ -38,7 +38,21 @@ import {
   searchAhangifyTracks,
   startAhangifySessionKeeper,
 } from './server/ahangifyService';
-import { runAiChat, streamAiChat } from './server/aiProxy';
+import { getAiCapabilities, runAiChat, streamAiChat, synthesizeSpeech } from './server/aiProxy';
+import { getMarketsData } from './server/marketsService';
+import {
+  getAnimeLibraryDetail,
+  invalidateAnimeLibraryCache,
+  queryAnimeLibrary,
+} from './server/animeLibraryService';
+import {
+  deleteLocalSpAnime,
+  exportSpJson,
+  importLocalSp,
+  isValidAnimeId,
+  loadLocalSp,
+  upsertLocalSpAnime,
+} from './server/animeSpStore';
 import {
   DEFAULT_QUIZ_CATEGORIES,
   DEFAULT_QUIZ_QUESTIONS,
@@ -52,10 +66,15 @@ const isProd = process.env.NODE_ENV === 'production';
 // ---------------------------------------------------------------------------
 // Types for authoritative server state
 // ---------------------------------------------------------------------------
+type PlayerPlatform = 'eitaa' | 'telegram' | 'bale';
+
 interface SpyPlayerServer {
   id: string;
   name: string;
+  handle: string;
+  platform: PlayerPlatform;
   avatarColor: string;
+  avatarUrl?: string;
   ws: WebSocket;
   isHost: boolean;
   isSpy: boolean;
@@ -108,16 +127,29 @@ interface XoRoomServer {
   code: string;
   board: BoardXO;
   turn: 'X' | 'O';
-  players: Array<{ id: string; name: string; mark: 'X' | 'O'; ws: WebSocket }>;
+  players: Array<{
+    id: string;
+    name: string;
+    handle: string;
+    platform: PlayerPlatform;
+    avatarColor: string;
+    avatarUrl?: string;
+    mark: 'X' | 'O';
+    ws: WebSocket;
+  }>;
   scores: { X: number; O: number; draw: number };
   winner: 'X' | 'O' | 'draw' | null;
   winLine: number[] | null;
+  isRandomMatch?: boolean;
 }
 
 interface ClientMeta {
   clientId: string;
   name: string;
+  handle: string;
+  platform: PlayerPlatform;
   avatarColor: string;
+  avatarUrl?: string;
   spyRoomCode: string | null;
   xoRoomCode: string | null;
   quizRoomCode: string | null;
@@ -142,7 +174,10 @@ interface ClientMeta {
 interface QuizPlayerServer {
   id: string;
   name: string;
+  handle: string;
+  platform: PlayerPlatform;
   avatarColor: string;
+  avatarUrl?: string;
   ws: WebSocket | null;
   score: number;
   streak: number;
@@ -179,6 +214,29 @@ const AVATAR_COLORS = [
 const spyRooms = new Map<string, SpyRoomServer>();
 const xoRooms = new Map<string, XoRoomServer>();
 const clientMap = new Map<WebSocket, ClientMeta>();
+
+function applyClientProfile(meta: ClientMeta, msg: Record<string, any>): void {
+  const p = msg?.profile && typeof msg.profile === 'object' ? msg.profile : null;
+  const candidateName = typeof p?.name === 'string' ? p.name : msg?.name;
+  if (typeof candidateName === 'string' && candidateName.trim()) {
+    meta.name = candidateName.trim().slice(0, 28);
+  }
+  if (typeof p?.handle === 'string') {
+    const clean = p.handle.trim().replace(/^@+/, '').replace(/[^a-zA-Z0-9._]/g, '').slice(0, 24);
+    meta.handle = clean ? `@${clean.toLowerCase()}` : '';
+  }
+  if (p?.platform === 'bale' || p?.platform === 'telegram' || p?.platform === 'eitaa') {
+    meta.platform = p.platform;
+  }
+  if (typeof p?.avatarColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(p.avatarColor)) {
+    meta.avatarColor = p.avatarColor;
+  }
+  if (typeof p?.avatarUrl === 'string' && p.avatarUrl.length <= 20_000) {
+    if (p.avatarUrl.startsWith('https://') || p.avatarUrl.startsWith('data:image/')) {
+      meta.avatarUrl = p.avatarUrl;
+    }
+  }
+}
 
 function safeSend(ws: WebSocket, payload: unknown): void {
   if (ws.readyState === WebSocket.OPEN) {
@@ -236,7 +294,10 @@ function sanitizeRoomForPlayer(room: SpyRoomServer, viewerId: string) {
   const players = Array.from(room.players.values()).map((p) => ({
     id: p.id,
     name: p.name,
+    handle: p.handle || '',
+    platform: p.platform || 'eitaa',
     avatarColor: p.avatarColor,
+    ...(p.avatarUrl ? { avatarUrl: p.avatarUrl } : {}),
     isHost: p.isHost,
     voiceJoined: p.voiceJoined,
     isMuted: p.isMuted,
@@ -389,7 +450,15 @@ function broadcastXoState(room: XoRoomServer) {
     scores: room.scores,
     winner: room.winner,
     winLine: room.winLine,
-    players: room.players.map((p) => ({ id: p.id, name: p.name, mark: p.mark })),
+    players: room.players.map((p) => ({
+      id: p.id,
+      name: p.name,
+      handle: p.handle || '',
+      platform: p.platform || 'eitaa',
+      avatarColor: p.avatarColor || '#2563eb',
+      ...(p.avatarUrl ? { avatarUrl: p.avatarUrl } : {}),
+      mark: p.mark,
+    })),
   };
   for (const p of room.players) {
     safeSend(p.ws, { type: 'xo:state', room: summary, selfMark: p.mark });
@@ -602,92 +671,60 @@ async function bootstrap() {
   });
 
   // 3) Live Markets Proxy (CoinGecko public API + 60s TTL cache & in-flight deduplication)
-  const MARKETS_TTL_MS = 60_000;
-  let marketsCache: { expiresAt: number; payload: unknown } | null = null;
-  let marketsInFlight: Promise<unknown> | null = null;
-
-  app.get('/api/markets', async (_req, res) => {
-    if (marketsCache && marketsCache.expiresAt > Date.now()) {
-      res.setHeader('Cache-Control', 'public, max-age=30');
-      res.json(marketsCache.payload);
-      return;
-    }
-
-    const baseline = [
-      { id: 'usd', symbol: 'USD', name: 'دلار آمریکا', category: 'forex', price: 82450, unit: 'تومان', change24h: 1.15, spark: [80900, 81150, 81600, 81400, 81900, 82200, 82450] },
-      { id: 'eur', symbol: 'EUR', name: 'یورو اروپا', category: 'forex', price: 89300, unit: 'تومان', change24h: 0.84, spark: [88100, 88450, 88700, 88600, 88950, 89100, 89300] },
-      { id: 'aed', symbol: 'AED', name: 'درهم امارات', category: 'forex', price: 22480, unit: 'تومان', change24h: 1.05, spark: [22100, 22180, 22290, 22260, 22350, 22410, 22480] },
-      { id: 'gbp', symbol: 'GBP', name: 'پوند انگلیس', category: 'forex', price: 104600, unit: 'تومان', change24h: -0.32, spark: [105100, 105000, 104850, 104900, 104750, 104650, 104600] },
-      { id: 'gold18', symbol: 'G18', name: 'طلای ۱۸ عیار', category: 'gold', price: 5480000, unit: 'تومان', change24h: 1.92, spark: [5320000, 5350000, 5390000, 5375000, 5420000, 5455000, 5480000] },
-      { id: 'emami', symbol: 'COIN', name: 'سکه امامی', category: 'gold', price: 59850000, unit: 'تومان', change24h: 1.48, spark: [58600000, 58850000, 59100000, 59000000, 59400000, 59600000, 59850000] },
-      { id: 'ons', symbol: 'XAU', name: 'انس جهانی طلا', category: 'gold', price: 2684.5, unit: 'دلار', change24h: 0.62, spark: [2661, 2666, 2670, 2668, 2675, 2680, 2684.5] },
-      { id: 'btc', symbol: 'BTC', name: 'بیت‌کوین', category: 'crypto', price: 96420, unit: 'دلار', change24h: 2.34, spark: [93500, 94100, 94800, 94600, 95400, 96000, 96420] },
-      { id: 'eth', symbol: 'ETH', name: 'اتریوم', category: 'crypto', price: 3418, unit: 'دلار', change24h: 1.74, spark: [3320, 3345, 3370, 3358, 3388, 3402, 3418] },
-      { id: 'sol', symbol: 'SOL', name: 'سولانا', category: 'crypto', price: 196.4, unit: 'دلار', change24h: -1.18, spark: [201.2, 200.1, 199.4, 198.8, 198.2, 197.1, 196.4] },
-      { id: 'ton', symbol: 'TON', name: 'تون‌کوین', category: 'crypto', price: 5.74, unit: 'دلار', change24h: 3.12, spark: [5.48, 5.52, 5.58, 5.61, 5.66, 5.71, 5.74] },
-      { id: 'usdt', symbol: 'USDT', name: 'تتر (دلار دیجیتال)', category: 'crypto', price: 82620, unit: 'تومان', change24h: 0.94, spark: [81600, 81800, 82000, 82100, 82280, 82460, 82620] },
-    ];
-
+  app.get('/api/markets', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1';
     try {
-      if (!marketsInFlight) {
-        marketsInFlight = (async () => {
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 4500);
-          try {
-            const url =
-              'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana,the-open-network&vs_currencies=usd&include_24hr_change=true';
-            const response = await fetch(url, { signal: controller.signal });
-            if (!response.ok) throw new Error('cg_error');
-            const data = await response.json();
-
-            const updated = baseline.map((item) => {
-              if (item.id === 'btc' && data.bitcoin?.usd) {
-                return {
-                  ...item,
-                  price: Math.round(data.bitcoin.usd),
-                  change24h: Number((data.bitcoin.usd_24h_change ?? item.change24h).toFixed(2)),
-                };
-              }
-              if (item.id === 'eth' && data.ethereum?.usd) {
-                return {
-                  ...item,
-                  price: Math.round(data.ethereum.usd),
-                  change24h: Number((data.ethereum.usd_24h_change ?? item.change24h).toFixed(2)),
-                };
-              }
-              if (item.id === 'sol' && data.solana?.usd) {
-                return {
-                  ...item,
-                  price: Number(data.solana.usd.toFixed(2)),
-                  change24h: Number((data.solana.usd_24h_change ?? item.change24h).toFixed(2)),
-                };
-              }
-              if (item.id === 'ton' && data['the-open-network']?.usd) {
-                return {
-                  ...item,
-                  price: Number(data['the-open-network'].usd.toFixed(2)),
-                  change24h: Number((data['the-open-network'].usd_24h_change ?? item.change24h).toFixed(2)),
-                };
-              }
-              return item;
-            });
-
-            const payload = { source: 'live-crypto', updatedAt: Date.now(), items: updated };
-            marketsCache = { expiresAt: Date.now() + MARKETS_TTL_MS, payload };
-            return payload;
-          } finally {
-            clearTimeout(timeout);
-            marketsInFlight = null;
-          }
-        })();
-      }
-      const payload = await marketsInFlight;
-      res.setHeader('Cache-Control', 'public, max-age=30');
+      const payload = await getMarketsData(forceRefresh);
+      res.setHeader('Cache-Control', forceRefresh ? 'no-store' : 'public, max-age=30');
       res.json(payload);
     } catch {
-      const fallback = { source: 'reference', updatedAt: Date.now(), items: baseline };
-      marketsCache = { expiresAt: Date.now() + 20_000, payload: fallback };
-      res.json(fallback);
+      res.status(502).json({ error: 'خطا در دریافت نرخ‌های بازار' });
+    }
+  });
+
+  // 3b) Anime Library & SP.json metadata reader (no decryption keys exposed)
+  app.get('/api/anime/library', async (req, res) => {
+    try {
+      const result = await queryAnimeLibrary({
+        q: typeof req.query.q === 'string' ? req.query.q : undefined,
+        category: typeof req.query.category === 'string' ? req.query.category : undefined,
+        multiSeasonOnly: req.query.multi === '1',
+        page: req.query.page ? Number(req.query.page) : 1,
+        limit: req.query.limit ? Number(req.query.limit) : 24,
+        forceRefresh: req.query.refresh === '1',
+      });
+      res.setHeader('Cache-Control', req.query.refresh === '1' ? 'no-store' : 'public, max-age=60');
+      res.json(result);
+    } catch {
+      res.status(502).json({ error: 'خطا در خواندن کتابخانه انیمه' });
+    }
+  });
+
+  app.get('/api/anime/library/:id', async (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!id || id.length > 64 || !/^[a-zA-Z0-9_-]+$/.test(id)) {
+      res.status(400).json({ error: 'شناسه انیمه نامعتبر است.' });
+      return;
+    }
+    try {
+      const detail = await getAnimeLibraryDetail(id);
+      if (!detail) {
+        res.status(404).json({ error: 'انیمه مورد نظر در کتابخانه پیدا نشد.' });
+        return;
+      }
+      res.setHeader('Cache-Control', 'public, max-age=60');
+      res.json({ anime: detail });
+    } catch {
+      res.status(502).json({ error: 'خطا در دریافت جزئیات انیمه' });
+    }
+  });
+
+  app.post('/api/anime/library/refresh', async (_req, res) => {
+    try {
+      const result = await queryAnimeLibrary({ page: 1, limit: 24, forceRefresh: true });
+      res.json({ ok: true, stats: result.stats });
+    } catch {
+      res.status(502).json({ ok: false, error: 'بروزرسانی کتابخانه ناموفق بود.' });
     }
   });
 
@@ -811,6 +848,80 @@ async function bootstrap() {
     spyRooms.delete(code);
     broadcastSpyRoomList();
     res.json({ ok: true });
+  });
+
+  // 6b) Admin SP.json & self-hosted Anime stream management
+  app.get('/api/admin/anime/sp', requireAdmin, (_req, res) => {
+    const doc = loadLocalSp();
+    res.json({
+      count: Object.keys(doc.anime).length,
+      updatedAt: doc.updatedAt,
+      anime: doc.anime,
+    });
+  });
+
+  app.get('/api/admin/anime/sp/export', requireAdmin, (_req, res) => {
+    const payload = exportSpJson();
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="SP.json"');
+    res.send(JSON.stringify(payload, null, 2));
+  });
+
+  app.post('/api/admin/anime/sp/import', requireAdmin, express.json({ limit: '2mb' }), (req, res) => {
+    const mode = req.body?.mode === 'replace' ? 'replace' : 'merge';
+    const data = req.body?.data ?? req.body;
+    const result = importLocalSp(data, mode);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    invalidateAnimeLibraryCache();
+    res.json({
+      ok: true,
+      importedCount: result.importedCount,
+      totalCount: result.totalCount,
+      updatedAt: result.doc.updatedAt,
+    });
+  });
+
+  app.put('/api/admin/anime/sp/:id', requireAdmin, (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!isValidAnimeId(id)) {
+      res.status(400).json({ error: 'شناسه انیمه نامعتبر است.' });
+      return;
+    }
+    const result = upsertLocalSpAnime(id, req.body);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    invalidateAnimeLibraryCache();
+    res.json({
+      ok: true,
+      id,
+      entry: result.entry,
+      count: Object.keys(result.doc.anime).length,
+      updatedAt: result.doc.updatedAt,
+    });
+  });
+
+  app.delete('/api/admin/anime/sp/:id', requireAdmin, (req, res) => {
+    const id = String(req.params.id || '').trim();
+    if (!isValidAnimeId(id)) {
+      res.status(400).json({ error: 'شناسه انیمه نامعتبر است.' });
+      return;
+    }
+    const result = deleteLocalSpAnime(id);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    invalidateAnimeLibraryCache();
+    res.json({
+      ok: true,
+      count: Object.keys(result.doc.anime).length,
+      updatedAt: result.doc.updatedAt,
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -1019,6 +1130,28 @@ async function bootstrap() {
   // -------------------------------------------------------------------------
   // 9) Server-side Gemini Interactions API Chatbot (SSE streaming + JSON)
   // -------------------------------------------------------------------------
+  app.get('/api/ai/capabilities', (_req, res) => {
+    res.json({ capabilities: getAiCapabilities() });
+  });
+
+  app.post('/api/ai/tts', async (req, res) => {
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!text) {
+      res.status(400).json({ error: 'متنی برای تبدیل به صدا ارسال نشده است.' });
+      return;
+    }
+    try {
+      const audioBuffer = await synthesizeSpeech(text);
+      res.setHeader('Content-Type', 'audio/pcm');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(Buffer.from(audioBuffer));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'خطا در سرویس صوتی.';
+      const statusCode = message.includes('غیرفعال') ? 403 : message.includes('تنظیم نشده') ? 503 : 500;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
   app.post('/api/chat', async (req, res) => {
     const wantsStream = req.headers.accept?.includes('text/event-stream') || req.body?.stream === true;
     if (!wantsStream) {
@@ -1027,7 +1160,7 @@ async function bootstrap() {
         res.json(result);
       } catch (err) {
         const message = err instanceof Error ? err.message : 'خطا در ارتباط با دستیار هوشمند.';
-        const statusCode = message.includes('تنظیم نشده') ? 503 : 500;
+        const statusCode = message.includes('غیرفعال') ? 403 : message.includes('تنظیم نشده') ? 503 : 500;
         res.status(statusCode).json({ error: message });
       }
       return;
@@ -1064,7 +1197,7 @@ async function bootstrap() {
       res.json(result);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'خطا در ارتباط با دستیار هوشمند.';
-      const statusCode = message.includes('تنظیم نشده') ? 503 : 500;
+      const statusCode = message.includes('غیرفعال') ? 403 : message.includes('تنظیم نشده') ? 503 : 500;
       res.status(statusCode).json({ error: message });
     }
   });
@@ -1081,18 +1214,18 @@ async function bootstrap() {
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     if (fs.existsSync(distDir)) {
-      app.use(
-        express.static(distDir, {
-          maxAge: '1h',
-          setHeaders: (res, filePath) => {
-            if (filePath.includes(`${path.sep}assets${path.sep}`) && !filePath.includes(`${path.sep}src${path.sep}assets${path.sep}`)) {
-              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-            } else if (filePath.endsWith('.jpg') || filePath.endsWith('.png') || filePath.endsWith('.webp')) {
-              res.setHeader('Cache-Control', 'public, max-age=604800');
-            }
-          },
-        })
-      );
+      const staticHandler = express.static(distDir, {
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          if (filePath.includes(`${path.sep}assets${path.sep}`) && !filePath.includes(`${path.sep}src${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.endsWith('.jpg') || filePath.endsWith('.png') || filePath.endsWith('.webp')) {
+            res.setHeader('Cache-Control', 'public, max-age=604800');
+          }
+        },
+      });
+      app.use('/eitaa', staticHandler);
+      app.use(staticHandler);
       app.get('*', (_req, res) => {
         res.sendFile(path.join(distDir, 'index.html'));
       });
@@ -1110,6 +1243,8 @@ async function bootstrap() {
     const meta: ClientMeta = {
       clientId,
       name: `بازیکن ${Math.floor(Math.random() * 89 + 10)}`,
+      handle: '',
+      platform: 'eitaa',
       avatarColor: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
       spyRoomCode: null,
       xoRoomCode: null,
@@ -1162,9 +1297,7 @@ async function bootstrap() {
 
         case 'spy:create': {
           removePlayerFromSpyRoom(ws, meta);
-          if (typeof msg.name === 'string' && msg.name.trim()) {
-            meta.name = msg.name.trim().slice(0, 24);
-          }
+          applyClientProfile(meta, msg);
           let code = generateRoomCode(4);
           while (spyRooms.has(code)) code = generateRoomCode(4);
 
@@ -1200,7 +1333,10 @@ async function bootstrap() {
           room.players.set(meta.clientId, {
             id: meta.clientId,
             name: meta.name,
+            handle: meta.handle,
+            platform: meta.platform,
             avatarColor: meta.avatarColor,
+            avatarUrl: meta.avatarUrl,
             ws,
             isHost: true,
             isSpy: false,
@@ -1220,9 +1356,7 @@ async function bootstrap() {
 
         case 'spy:random_match': {
           removePlayerFromSpyRoom(ws, meta);
-          if (typeof msg.name === 'string' && msg.name.trim()) {
-            meta.name = msg.name.trim().slice(0, 24);
-          }
+          applyClientProfile(meta, msg);
           const pack = (['all', 'public', 'travel', 'iran', 'work'].includes(msg.pack)
             ? msg.pack
             : 'all') as SpyRoomServer['pack'];
@@ -1242,7 +1376,10 @@ async function bootstrap() {
             target.players.set(meta.clientId, {
               id: meta.clientId,
               name: meta.name,
+              handle: meta.handle,
+              platform: meta.platform,
               avatarColor: meta.avatarColor,
+              avatarUrl: meta.avatarUrl,
               ws,
               isHost: false,
               isSpy: false,
@@ -1281,7 +1418,10 @@ async function bootstrap() {
             room.players.set(meta.clientId, {
               id: meta.clientId,
               name: meta.name,
+              handle: meta.handle,
+              platform: meta.platform,
               avatarColor: meta.avatarColor,
+              avatarUrl: meta.avatarUrl,
               ws,
               isHost: true,
               isSpy: false,
@@ -1313,13 +1453,14 @@ async function bootstrap() {
             return;
           }
           removePlayerFromSpyRoom(ws, meta);
-          if (typeof msg.name === 'string' && msg.name.trim()) {
-            meta.name = msg.name.trim().slice(0, 24);
-          }
+          applyClientProfile(meta, msg);
           room.players.set(meta.clientId, {
             id: meta.clientId,
             name: meta.name,
+            handle: meta.handle,
+            platform: meta.platform,
             avatarColor: meta.avatarColor,
+            avatarUrl: meta.avatarUrl,
             ws,
             isHost: false,
             isSpy: false,
@@ -1595,16 +1736,79 @@ async function bootstrap() {
         // -------------------------------------------------------------------
         case 'xo:create': {
           removePlayerFromXoRoom(meta);
+          applyClientProfile(meta, msg);
           let code = generateRoomCode(4);
           while (xoRooms.has(code)) code = generateRoomCode(4);
           const room: XoRoomServer = {
             code,
             board: Array(9).fill(null),
             turn: 'X',
-            players: [{ id: meta.clientId, name: meta.name, mark: 'X', ws }],
+            players: [
+              {
+                id: meta.clientId,
+                name: meta.name,
+                handle: meta.handle,
+                platform: meta.platform,
+                avatarColor: meta.avatarColor,
+                avatarUrl: meta.avatarUrl,
+                mark: 'X',
+                ws,
+              },
+            ],
             scores: { X: 0, O: 0, draw: 0 },
             winner: null,
             winLine: null,
+          };
+          xoRooms.set(code, room);
+          meta.xoRoomCode = code;
+          broadcastXoState(room);
+          break;
+        }
+
+        case 'xo:random_match': {
+          removePlayerFromXoRoom(meta);
+          applyClientProfile(meta, msg);
+          const waiting = Array.from(xoRooms.values()).find(
+            (r) => r.isRandomMatch && r.players.length === 1 && !r.winner
+          );
+          if (waiting) {
+            const mark = waiting.players.some((p) => p.mark === 'X') ? 'O' : 'X';
+            waiting.players.push({
+              id: meta.clientId,
+              name: meta.name,
+              handle: meta.handle,
+              platform: meta.platform,
+              avatarColor: meta.avatarColor,
+              avatarUrl: meta.avatarUrl,
+              mark,
+              ws,
+            });
+            meta.xoRoomCode = waiting.code;
+            broadcastXoState(waiting);
+            break;
+          }
+          let code = generateRoomCode(4);
+          while (xoRooms.has(code)) code = generateRoomCode(4);
+          const room: XoRoomServer = {
+            code,
+            board: Array(9).fill(null),
+            turn: 'X',
+            players: [
+              {
+                id: meta.clientId,
+                name: meta.name,
+                handle: meta.handle,
+                platform: meta.platform,
+                avatarColor: meta.avatarColor,
+                avatarUrl: meta.avatarUrl,
+                mark: 'X',
+                ws,
+              },
+            ],
+            scores: { X: 0, O: 0, draw: 0 },
+            winner: null,
+            winLine: null,
+            isRandomMatch: true,
           };
           xoRooms.set(code, room);
           meta.xoRoomCode = code;
@@ -1624,8 +1828,18 @@ async function bootstrap() {
             return;
           }
           removePlayerFromXoRoom(meta);
+          applyClientProfile(meta, msg);
           const mark = room.players.some((p) => p.mark === 'X') ? 'O' : 'X';
-          room.players.push({ id: meta.clientId, name: meta.name, mark, ws });
+          room.players.push({
+            id: meta.clientId,
+            name: meta.name,
+            handle: meta.handle,
+            platform: meta.platform,
+            avatarColor: meta.avatarColor,
+            avatarUrl: meta.avatarUrl,
+            mark,
+            ws,
+          });
           meta.xoRoomCode = code;
           broadcastXoState(room);
           break;
@@ -1680,7 +1894,7 @@ async function bootstrap() {
 
         case 'quiz:create': {
           removePlayerFromQuizRoom(meta);
-          if (typeof msg.name === 'string' && msg.name.trim()) meta.name = msg.name.trim().slice(0, 24);
+          applyClientProfile(meta, msg);
           let code = generateRoomCode(4);
           while (quizRooms.has(code)) code = generateRoomCode(4);
           const categoryId =
@@ -1710,7 +1924,10 @@ async function bootstrap() {
           qRoom.players.set(meta.clientId, {
             id: meta.clientId,
             name: meta.name,
+            handle: meta.handle,
+            platform: meta.platform,
             avatarColor: meta.avatarColor,
+            avatarUrl: meta.avatarUrl,
             ws,
             score: 0,
             streak: 0,
@@ -1737,11 +1954,14 @@ async function bootstrap() {
             return;
           }
           removePlayerFromQuizRoom(meta);
-          if (typeof msg.name === 'string' && msg.name.trim()) meta.name = msg.name.trim().slice(0, 24);
+          applyClientProfile(meta, msg);
           qRoom.players.set(meta.clientId, {
             id: meta.clientId,
             name: meta.name,
+            handle: meta.handle,
+            platform: meta.platform,
             avatarColor: meta.avatarColor,
+            avatarUrl: meta.avatarUrl,
             ws,
             score: 0,
             streak: 0,
@@ -1757,7 +1977,7 @@ async function bootstrap() {
 
         case 'quiz:random_match': {
           removePlayerFromQuizRoom(meta);
-          if (typeof msg.name === 'string' && msg.name.trim()) meta.name = msg.name.trim().slice(0, 24);
+          applyClientProfile(meta, msg);
           const categoryId =
             typeof msg.categoryId === 'string' &&
             (msg.categoryId === 'random' || quizCategories.some((c) => c.id === msg.categoryId))
@@ -1774,7 +1994,10 @@ async function bootstrap() {
             waiting.players.set(meta.clientId, {
               id: meta.clientId,
               name: meta.name,
+              handle: meta.handle,
+              platform: meta.platform,
               avatarColor: meta.avatarColor,
+              avatarUrl: meta.avatarUrl,
               ws,
               score: 0,
               streak: 0,
@@ -1805,7 +2028,10 @@ async function bootstrap() {
           qRoom.players.set(meta.clientId, {
             id: meta.clientId,
             name: meta.name,
+            handle: meta.handle,
+            platform: meta.platform,
             avatarColor: meta.avatarColor,
+            avatarUrl: meta.avatarUrl,
             ws,
             score: 0,
             streak: 0,
@@ -1816,6 +2042,8 @@ async function bootstrap() {
           qRoom.players.set('bot-quiz', {
             id: 'bot-quiz',
             name: 'حریف رباتی',
+            handle: 'quizbot',
+            platform: 'telegram',
             avatarColor: '#6366f1',
             ws: null,
             score: 0,
@@ -2011,7 +2239,10 @@ async function bootstrap() {
       .map((p) => ({
         id: p.id,
         name: p.name,
+        handle: p.handle || '',
+        platform: p.platform || 'eitaa',
         avatarColor: p.avatarColor,
+        ...(p.avatarUrl ? { avatarUrl: p.avatarUrl } : {}),
         score: p.score,
         streak: p.streak,
         answered: p.answeredIndex !== null,

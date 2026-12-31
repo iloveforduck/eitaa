@@ -30,6 +30,8 @@ import { SPY_PACKS } from '../../data/spyLocations';
 import { useSocket } from '../../hooks/useSocket';
 import { playChatPing, playPoint, playTap, playWin } from '../../utils/soundFx';
 import { triggerHaptic } from '../../utils/eitaa';
+import { PlatformAvatar } from '../os/PlatformAvatar';
+import { PLATFORM_META, type MessengerPlatform, type PublicPlayerProfile } from '../../types/profile';
 
 interface PublicRoom {
   code: string;
@@ -44,7 +46,10 @@ interface PublicRoom {
 interface SpyPlayerView {
   id: string;
   name: string;
+  handle?: string;
+  platform?: MessengerPlatform;
   avatarColor: string;
+  avatarUrl?: string;
   isHost: boolean;
   voiceJoined: boolean;
   isMuted: boolean;
@@ -109,6 +114,7 @@ const RTC_CONFIG: RTCConfiguration = {
 interface SpyOnlineAppProps {
   playerName: string;
   onChangePlayerName: (name: string) => void;
+  playerProfile?: PublicPlayerProfile;
   initialRoomCode?: string;
   onVoiceStatusChange?: (active: boolean, roomCode?: string) => void;
 }
@@ -116,6 +122,7 @@ interface SpyOnlineAppProps {
 export function SpyOnlineApp({
   playerName,
   onChangePlayerName,
+  playerProfile,
   initialRoomCode,
   onVoiceStatusChange,
 }: SpyOnlineAppProps) {
@@ -271,7 +278,9 @@ export function SpyOnlineApp({
     switch (msg.type) {
       case 'welcome':
         if (Array.isArray(msg.rooms)) setRooms(msg.rooms);
-        if (playerName) sendRef.current({ type: 'profile:update', name: playerName });
+        if (playerName || playerProfile) {
+          sendRef.current({ type: 'profile:update', name: playerName, profile: playerProfile });
+        }
         break;
       case 'spy:rooms':
         if (Array.isArray(msg.rooms)) setRooms(msg.rooms);
@@ -412,11 +421,11 @@ export function SpyOnlineApp({
   // Join initial room from Eitaa start_param if provided
   useEffect(() => {
     if (initialRoomCode) {
-      send({ type: 'spy:join', code: initialRoomCode, name: playerName });
+      send({ type: 'spy:join', code: initialRoomCode, name: playerName, profile: playerProfile });
     } else {
       send({ type: 'spy:list_rooms' });
     }
-  }, [initialRoomCode, playerName, send]);
+  }, [initialRoomCode, playerName, playerProfile, send]);
 
   // Round countdown timer
   useEffect(() => {
@@ -507,6 +516,7 @@ export function SpyOnlineApp({
     send({
       type: 'spy:create',
       name: playerName.trim() || 'بازیکن',
+      profile: playerProfile ? { ...playerProfile, name: playerName.trim() || playerProfile.name } : undefined,
       title: newRoomTitle.trim() || undefined,
       pack: newPack,
       durationSec: newDuration,
@@ -531,6 +541,7 @@ export function SpyOnlineApp({
       send({
         type: 'spy:random_match',
         name: playerName.trim() || 'بازیکن',
+        profile: playerProfile ? { ...playerProfile, name: playerName.trim() || playerProfile.name } : undefined,
         pack: newPack,
         durationSec: newDuration,
         spyCount: newSpyCount,
@@ -559,7 +570,12 @@ export function SpyOnlineApp({
       return;
     }
     playTap();
-    send({ type: 'spy:join', code: code.trim().toUpperCase(), name: playerName.trim() || 'بازیکن' });
+    send({
+      type: 'spy:join',
+      code: code.trim().toUpperCase(),
+      name: playerName.trim() || 'بازیکن',
+      profile: playerProfile ? { ...playerProfile, name: playerName.trim() || playerProfile.name } : undefined,
+    });
   };
 
   const sendChat = (e?: React.FormEvent) => {
@@ -677,6 +693,26 @@ export function SpyOnlineApp({
                   </p>
                 </div>
 
+                {playerProfile && (
+                  <div className="w-full rounded-2xl bg-white/[0.05] border border-white/10 px-3.5 py-2.5 flex items-center gap-3 text-right">
+                    <PlatformAvatar
+                      name={playerName.trim() || playerProfile.name}
+                      avatarUrl={playerProfile.avatarUrl}
+                      avatarColor={playerProfile.avatarColor}
+                      platform={playerProfile.platform}
+                      size="sm"
+                      dotBorderClass="ring-[#0c111c]"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold truncate">{playerName.trim() || playerProfile.name}</div>
+                      <div className="text-[10px] text-white/50 truncate" dir="ltr">
+                        {playerProfile.handle ? `@${playerProfile.handle.replace(/^@+/, '')} · ` : ''}
+                        {PLATFORM_META[playerProfile.platform].name}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {!matchFound && (
                   <>
                     <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-white/[0.06] border border-white/10 text-xs font-mono-num text-amber-300">
@@ -770,18 +806,34 @@ export function SpyOnlineApp({
                   </div>
 
                   <div className="flex flex-col gap-3 w-full lg:w-[340px] shrink-0">
-                    <div>
-                      <label className="text-[11px] text-white/55 block mb-1">نام مستعار شما</label>
-                      <input
-                        value={playerName}
-                        onChange={(e) => {
-                          onChangePlayerName(e.target.value);
-                          send({ type: 'profile:update', name: e.target.value });
-                        }}
-                        maxLength={24}
-                        placeholder="مثلاً علی"
-                        className="w-full px-4 py-3 rounded-2xl bg-white/[0.05] border border-white/12 text-sm font-medium focus:outline-none focus:border-amber-400/55 transition-colors"
-                      />
+                    <div className="flex items-center gap-3">
+                      {playerProfile && (
+                        <PlatformAvatar
+                          name={playerName.trim() || playerProfile.name}
+                          avatarUrl={playerProfile.avatarUrl}
+                          avatarColor={playerProfile.avatarColor}
+                          platform={playerProfile.platform}
+                          size="md"
+                          dotBorderClass="ring-[#0c111c]"
+                        />
+                      )}
+                      <div className="flex-1 min-w-0">
+                        <label className="text-[11px] text-white/55 block mb-1">نام نمایشی شما</label>
+                        <input
+                          value={playerName}
+                          onChange={(e) => {
+                            onChangePlayerName(e.target.value);
+                            send({
+                              type: 'profile:update',
+                              name: e.target.value,
+                              profile: playerProfile ? { ...playerProfile, name: e.target.value } : undefined,
+                            });
+                          }}
+                          maxLength={24}
+                          placeholder="مثلاً علی"
+                          className="w-full px-4 py-2.5 rounded-2xl bg-white/[0.05] border border-white/12 text-sm font-medium focus:outline-none focus:border-amber-400/55 transition-colors"
+                        />
+                      </div>
                     </div>
                     <button
                       onClick={startRandomMatch}
@@ -1141,12 +1193,14 @@ export function SpyOnlineApp({
                     p.isSpeaking ? 'ring-2 ring-emerald-400' : ''
                   }`}
                 >
-                  <span
-                    className="w-5 h-5 rounded-full flex items-center justify-center font-bold text-white text-[10px]"
-                    style={{ backgroundColor: p.avatarColor }}
-                  >
-                    {p.name.slice(0, 1)}
-                  </span>
+                  <PlatformAvatar
+                    name={p.name}
+                    avatarUrl={p.avatarUrl}
+                    avatarColor={p.avatarColor}
+                    platform={p.platform || 'eitaa'}
+                    size="xs"
+                    dotBorderClass="ring-slate-900"
+                  />
                   <span className="max-w-[70px] truncate">{p.name}</span>
                   {p.isMuted && <MicOff className="w-3 h-3 text-rose-400" />}
                 </div>
@@ -1377,14 +1431,16 @@ export function SpyOnlineApp({
                   >
                     <div className="flex items-center gap-2.5">
                       <div className="relative">
-                        <div
-                          className="w-10 h-10 rounded-full flex items-center justify-center font-bold text-white"
-                          style={{ backgroundColor: p.avatarColor }}
-                        >
-                          {p.name.slice(0, 1)}
-                        </div>
+                        <PlatformAvatar
+                          name={p.name}
+                          avatarUrl={p.avatarUrl}
+                          avatarColor={p.avatarColor}
+                          platform={p.platform || 'eitaa'}
+                          size="md"
+                          dotBorderClass="ring-slate-900"
+                        />
                         {p.isSpeaking && (
-                          <span className="absolute inset-0 rounded-full border-2 border-emerald-400 animate-speaking-ring pointer-events-none" />
+                          <span className="absolute -inset-0.5 rounded-full border-2 border-emerald-400 animate-speaking-ring pointer-events-none" />
                         )}
                       </div>
                       <div className="min-w-0 flex-1">
@@ -1392,6 +1448,11 @@ export function SpyOnlineApp({
                           <span className="truncate">{p.name}</span>
                           {p.isHost && <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
                         </div>
+                        {p.handle && (
+                          <div className="text-[10px] text-white/45 truncate font-mono-num" dir="ltr">
+                            @{p.handle.replace(/^@+/, '')}
+                          </div>
+                        )}
                         <div className="text-[11px] text-slate-400 mt-0.5">
                           {room.phase === 'ended'
                             ? p.isSpy
@@ -1401,7 +1462,7 @@ export function SpyOnlineApp({
                               ? p.isMuted
                                 ? 'ویس · بسته'
                                 : 'ویس · فعال'
-                              : 'در حال گفتگو'}
+                              : PLATFORM_META[p.platform || 'eitaa'].name}
                         </div>
                       </div>
                     </div>

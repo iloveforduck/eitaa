@@ -173,38 +173,7 @@
   }
 }
 
-@keyframes aurora-drift-a {
-  0%, 100% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(4vw, 3vh, 0) scale(1.08);
-  }
-}
 
-@keyframes aurora-drift-b {
-  0%, 100% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  50% {
-    transform: translate3d(-4vw, -3vh, 0) scale(1.06);
-  }
-}
-
-.animate-aurora-a {
-  animation: aurora-drift-a 18s ease-in-out infinite;
-  will-change: transform;
-}
-
-.animate-aurora-b {
-  animation: aurora-drift-b 22s ease-in-out infinite;
-  will-change: transform;
-}
-
-.aurora-paused .animate-aurora-a,
-.aurora-paused .animate-aurora-b {
-  animation-play-state: paused;
-}
 
 .glass-widget-contain {
   contain: layout style;
@@ -229,21 +198,10 @@
   transform-origin: 50% 50%;
   will-change: transform, opacity;
   backface-visibility: hidden;
-  transform: translate3d(0, 0, 0) scale(1);
 }
 
 .os-backdrop-layer {
   will-change: opacity;
-  transition: opacity 320ms cubic-bezier(0.25, 0.8, 0.25, 1);
-}
-
-.os-backdrop-layer[data-phase="entering"],
-.os-backdrop-layer[data-phase="closing"] {
-  opacity: 0;
-}
-
-.os-backdrop-layer[data-phase="open"] {
-  opacity: 1;
 }
 
 .animate-os-window {
@@ -682,9 +640,7 @@
   .animate-os-sheet,
   .animate-tile-pop,
   .animate-eq-bar,
-  .animate-speaking-ring,
-  .animate-aurora-a,
-  .animate-aurora-b {
+  .animate-speaking-ring {
     animation: none !important;
     transition: none !important;
   }
